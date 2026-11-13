@@ -74,6 +74,22 @@ extern gfcPickManager pickManager;
 #include "gfcplaybackmanager.h"
 extern gfcPlaybackManager playbackManager;
 
+namespace {
+// "23.9 / 24  dropped: 3": the measured rate, the target (23.976 kept, 24.000 shown as 24)
+// and the frames dropped since play started.
+std::string fpsReadout() {
+    std::ostringstream s;
+    s << std::fixed << std::setprecision(1) << playbackManager.getCurrentFPS();
+    std::ostringstream t;
+    t << std::fixed << std::setprecision(3) << playbackManager.getTargetFPS();
+    std::string target = t.str();
+    while (!target.empty() && target.back() == '0') target.pop_back();
+    if (!target.empty() && target.back() == '.') target.pop_back();
+    s << " / " << target << "  dropped: " << playbackManager.getDroppedFrames();
+    return s.str();
+}
+}  // namespace
+
 #include "gfclutmanager.h"
 extern gfcLUTManager lutManager;
 
@@ -2697,8 +2713,7 @@ void gfcPlate::getFrameAndSequence() {
             stream<<"Track "<< (char)('A'+track);
             stream<<"   f: "<<std::setw(8)<<std::setfill('0')<< currentFrame<<std::setw(0);
             stream<<"   t: "<<playbackManager.getTimecodeString();
-            stream<<"   fps: "<< std::fixed << std::setprecision(1)
-                  << playbackManager.getCurrentFPS() << std::defaultfloat << std::endl;
+            stream<<"   fps: "<< fpsReadout() << std::endl;
             stream<<theFrame.getInfoString();
             //sprintf(label,"track %c  f: %08i    t: %s    fps:%.2f\n %s", this->track+'A',currentFrame,mw.vp->updateTimecode().c_str(),gFPS,theFrame.getInfoString().c_str());
             break;
@@ -2706,8 +2721,7 @@ void gfcPlate::getFrameAndSequence() {
             stream<<"Track "<< (char)('A'+track);
             stream<<"   f: "<<std::setw(8)<<std::setfill('0')<< currentFrame<<std::setw(0);
             stream<<"   t: "<<playbackManager.getTimecodeString();
-            stream<<"   fps: "<< std::fixed << std::setprecision(1)
-                  << playbackManager.getCurrentFPS() << std::defaultfloat << std::endl;
+            stream<<"   fps: "<< fpsReadout() << std::endl;
             stream<<theFrame.getInfoString()<<std::endl<<std::endl;
             stream<<theFrame.getExtendedInfoString();
             break;

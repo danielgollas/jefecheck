@@ -29,6 +29,9 @@ public:
     float getTimestep(); ///gets the timestep for this cycle (from update i-1 to update i).
     int getCurrentFrame();///gets the current frame from the timeline.
     float getCurrentFPS(); ///gets the current playback speed in FPS
+    // Frames the playhead passed without showing since play last started (Keep time only):
+    // skipped over, or not loaded when their time came. Reset by starting play.
+    int getDroppedFrames() const { return droppedFrames_; }
     
     gfcNetPlaybackInfo getPlaybackInfo();
     void setPlaybackInfo(gfcNetPlaybackInfo info);
@@ -137,6 +140,7 @@ private: //private made public while debugging
     // Play (re)started since the last advance: the next interval spans the
     // pause, so it is not a frame interval at all (held or not).
     bool fpsResumed_ = false;
+    int droppedFrames_ = 0;
     int audioSentStart=-1, audioSentEnd=-1, audioSentMode=-1, audioSentDir=0;
     // Frame cache (frameCache): the transport (direction, loop mode, limits,
     // rate) is sent when it changes; a jump retargets, a playback step advances.
