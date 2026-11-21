@@ -1,5 +1,6 @@
 #include "PlaylistPanel_qt.h"
 #include "SequenceLoadBridge_qt.h"
+#include "EmptyHintView_qt.h"
 #include "FlowLayout_qt.h"
 #include "UiMetrics_qt.h"
 #include "qticons.h"
@@ -54,6 +55,22 @@ protected:
 private:
     Qt::TextElideMode mode_;
 };
+
+// The index column fits two digits; the detail rows indent to the name's edge.
+int indexColumnWidth(const QFontMetrics& fm) {
+    return qMax(jefe::qt::ui::kIconPx, fm.horizontalAdvance(QStringLiteral("00")));
+}
+
+QString bitDepthLabel(const std::string& depth) {
+    const QString d = QString::fromStdString(depth);
+    bool numeric = false;
+    d.toInt(&numeric);
+    return numeric ? d + QStringLiteral("-bit") : d.toUpper();
+}
+
+QString itemCount(int n) {
+    return n == 1 ? QStringLiteral("1 item") : QStringLiteral("%1 items").arg(n);
+}
 }
 
 // ---- PlaylistItemCard implementation ----
@@ -62,6 +79,7 @@ PlaylistItemCard::PlaylistItemCard(int index, const QString& name, bool expanded
                                    bool fullPaths, QWidget* parent)
     : QWidget(parent), index_(index), expanded_(expanded), fullPaths_(fullPaths) {
     setObjectName(QString("playlist.card.%1").arg(index));
+    setToolTip(QString("%1\nDouble-click or press Enter to load").arg(name));
 
     auto* outer = new QVBoxLayout(this);
     using namespace jefe::qt::ui;
@@ -71,14 +89,15 @@ PlaylistItemCard::PlaylistItemCard(int index, const QString& name, bool expanded
     auto* header = new QHBoxLayout();
     applyRowMetrics(header);
 
-    auto* handle = new QLabel(this);  // drag affordance
-    handle->setPixmap(jefe::qticons::dragHandle().pixmap(QSize(jefe::qt::ui::kIconPx, jefe::qt::ui::kIconPx)));
-    handle->setToolTip("Drag to reorder");
-    header->addWidget(handle);
-
-    auto* idx = new QLabel(QString::number(index + 1), this);
-    idx->setMinimumWidth(18);
-    header->addWidget(idx);
+    // No drag handle: rows reorder with the arrow buttons or Shift+Up/Down, and a
+    // grip would promise a drag that does nothing (developer_notes.md §25).
+    indexLabel_ = new QLabel(this);
+    indexLabel_->setObjectName(QString("playlist.card.%1.index").arg(index));
+    indexLabel_->setProperty("listSecondary", true);
+    indexLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    indexLabel_->setFixedWidth(indexColumnWidth(indexLabel_->fontMetrics()));
+    header->addWidget(indexLabel_);
+    setLoaded(false);
 
     auto* nameLab = new ElidedLabel(name, Qt::ElideMiddle, this);   // keeps the frame range end
     nameLab->setObjectName(QString("playlist.card.%1.name").arg(index));
@@ -87,10 +106,7 @@ PlaylistItemCard::PlaylistItemCard(int index, const QString& name, bool expanded
     chevron_ = new QToolButton(this);
     chevron_->setObjectName(QString("playlist.card.%1.chevron").arg(index));
     chevron_->setAutoRaise(true);
-    chevron_->setIcon(jefe::qticons::chevron(expanded_));  // ▾ / ▸
     makeIconButton(chevron_);
-    chevron_->setToolTip(expanded_ ? "Collapse" : "Expand");
-    chevron_->setAccessibleName(QString("Expand item %1").arg(index));
     connect(chevron_, &QToolButton::clicked, this,
             [this]() { emit toggleExpandRequested(index_); });
     header->addWidget(chevron_);
@@ -101,7 +117,7 @@ PlaylistItemCard::PlaylistItemCard(int index, const QString& name, bool expanded
     makeIconButton(removeBtn);
     removeBtn->setAutoRaise(true);
     removeBtn->setToolTip("Remove from playlist");
-    removeBtn->setAccessibleName(QString("Remove item %1").arg(index));
+    removeBtn->setAccessibleName(QString("Remove item %1").arg(index + 1));
     connect(removeBtn, &QToolButton::clicked, this,
             [this]() { emit removeRequested(index_); });
     header->addWidget(removeBtn);
@@ -109,13 +125,15 @@ PlaylistItemCard::PlaylistItemCard(int index, const QString& name, bool expanded
     outer->addLayout(header);
 
     detail_ = new QWidget(this);
+    detail_->setProperty("cardDetail", true);   // QSS: no theme fill behind the rows
     detailLayout_ = new QVBoxLayout(detail_);
-    detailLayout_->setContentsMargins(28, 0, 0, 0);
+    // Detail rows start at the name's left edge.
+    detailLayout_->setContentsMargins(indexColumnWidth(fontMetrics()) + kGap, 0, 0, 0);
     detailLayout_->setSpacing(0);
     outer->addWidget(detail_);
 
     rebuildDetail();
-    detail_->setVisible(expanded_);
+    setExpanded(expanded_);
 }
 
 void PlaylistItemCard::rebuildDetail() {
@@ -125,19 +143,25 @@ void PlaylistItemCard::rebuildDetail() {
         if (it->widget()) it->widget()->deleteLater();
         delete it;
     }
+    const QString sep = QStringLiteral("  ·  ");   // middle dot
     for (const auto& d : jefe::qt::getPlaylistItemDetail(index_)) {
         QString path = QString::fromStdString(d.path);
         if (!fullPaths_) path = QFileInfo(path).fileName();
-        QString line = QString("%1  %2  %3-%4 (%5)  %6%  %7%8  %9")
-            .arg(QString::fromStdString(d.letter))
-            .arg(path)
-            .arg(d.fromFrame).arg(d.toFrame).arg(d.totalFrames)
-            .arg(d.scalePct)
-            .arg(QString::fromStdString(d.filter))
-            .arg(d.crop ? "  crop" : "")
-            .arg(QString::fromStdString(d.bitDepth));
-        auto* row = new ElidedLabel(line, Qt::ElideRight, detail_);
-        row->setStyleSheet("color:#aaa;");
+        // Two rows per track: the file (middle-elided, so the frame number and
+        // extension stay), then its range and load settings.
+        auto* file = new ElidedLabel(QString::fromStdString(d.letter) + QStringLiteral("  ") + path,
+                                     Qt::ElideMiddle, detail_);
+        detailLayout_->addWidget(file);
+        QStringList parts;
+        parts << QString("%1–%2 (%3)").arg(d.fromFrame).arg(d.toFrame).arg(d.totalFrames)
+              << QString("%1%").arg(d.scalePct)
+              << QString::fromStdString(d.filter);
+        if (d.crop) parts << QStringLiteral("crop");
+        if (!d.bitDepth.empty()) parts << bitDepthLabel(d.bitDepth);
+        auto* row = new ElidedLabel(parts.join(sep), Qt::ElideRight, detail_);
+        row->setProperty("listSecondary", true);
+        row->setContentsMargins(file->fontMetrics().horizontalAdvance(
+                                    QString::fromStdString(d.letter) + QStringLiteral("  ")), 0, 0, 0);
         detailLayout_->addWidget(row);
     }
 }
@@ -146,14 +170,29 @@ void PlaylistItemCard::setExpanded(bool on) {
     expanded_ = on;
     if (chevron_) {
         chevron_->setIcon(jefe::qticons::chevron(on));
-        chevron_->setToolTip(on ? "Collapse" : "Expand");
+        chevron_->setToolTip(on ? "Hide track details" : "Show track details");
+        chevron_->setAccessibleName(
+            QString("%1 item %2").arg(on ? "Collapse" : "Expand").arg(index_ + 1));
     }
     if (detail_) detail_->setVisible(on);
     updateGeometry();
 }
 
-void PlaylistItemCard::setSelectedHighlight(bool on) {
-    setStyleSheet(on ? "background:#33405a; border-radius:3px;" : "");
+void PlaylistItemCard::setLoaded(bool on) {
+    // The loaded item shows the accent play glyph in its index column; the list's
+    // own selection (QSS, QListView[cardList]) marks the selected row separately.
+    const QString name = on ? QString("Item %1, loaded").arg(index_ + 1)
+                            : QString("Item %1").arg(index_ + 1);
+    if (on) {
+        const int px = jefe::qt::ui::kIconPx;
+        indexLabel_->setPixmap(
+            jefe::qticons::play().pixmap(QSize(px, px), QIcon::Normal, QIcon::On));
+        indexLabel_->setToolTip(name);
+    } else {
+        indexLabel_->setText(QString::number(index_ + 1));
+        indexLabel_->setToolTip(QString());
+    }
+    indexLabel_->setAccessibleName(name);
 }
 
 void PlaylistItemCard::mouseDoubleClickEvent(QMouseEvent* ev) {
@@ -167,8 +206,14 @@ PlaylistPanel_Qt::PlaylistPanel_Qt(QWidget* parent) : QWidget(parent) {
     setObjectName("playlist.panel");
     QSettings s;
 
-    list_ = new QListWidget(this);
+    auto* hintList = new jefe::qt::ui::EmptyHintView<QListWidget>(this);
+    hintList->setEmptyHint(
+        "No items yet.\n\nAdd the current tracks or files with the buttons below, "
+        "or drop media or a .jpl playlist here.");
+    list_ = hintList;
     list_->setObjectName("playlist.list");
+    list_->setAccessibleName("Playlist items");
+    list_->setProperty("cardList", true);   // QSS: accent-outlined selection behind the cards
     list_->setSelectionMode(QAbstractItemView::SingleSelection);
     list_->setDragDropMode(QAbstractItemView::DropOnly);
     list_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -181,9 +226,12 @@ PlaylistPanel_Qt::PlaylistPanel_Qt(QWidget* parent) : QWidget(parent) {
     list_->viewport()->installEventFilter(this);
     connect(list_, &QListWidget::customContextMenuRequested,
             this, &PlaylistPanel_Qt::showContextMenu);
+    connect(list_, &QListWidget::currentRowChanged,
+            this, [this](int) { updateActionButtons(); });
 
-    // Icon buttons: the wordy "Add" actions keep icon+text; the compact ops are
-    // icon-only with a mandatory tooltip.
+    // Icon-only across the board: the dock is too narrow for icon+text without
+    // truncating. Tooltips carry the meaning and the shortcut; accessible names
+    // keep the old labels.
     auto mkIcon = [this](const QIcon& icon, const char* obj, const QString& tip,
                          const QString& name, void (PlaylistPanel_Qt::*slot)()) {
         auto* b = jefe::qticons::makeIconButton(this, icon, tip, name);
@@ -191,29 +239,28 @@ PlaylistPanel_Qt::PlaylistPanel_Qt(QWidget* parent) : QWidget(parent) {
         connect(b, &QPushButton::clicked, this, slot);
         return b;
     };
-    // Icon-only across the board: the dock is too narrow for icon+text without
-    // truncating. Tooltips carry the meaning; accessible names keep the old labels.
     auto* addCurBtn = mkIcon(jefe::qticons::add(), "playlist.button.addcurrent",
-        "Add Current — snapshot the current setup as a playlist item", "Add Current",
+        "Add the current tracks as a new item", "Add Current",
         &PlaylistPanel_Qt::onAddCurrent);
     auto* addFilesBtn = mkIcon(jefe::qticons::addFiles(), "playlist.button.addfiles",
-        "Add Files… — build an item from one or more files", "Add Files…",
+        "Add files as a new item…", "Add Files…",
         &PlaylistPanel_Qt::onAddFiles);
-    auto* removeBtn = mkIcon(jefe::qticons::remove(), "playlist.button.remove",
+    removeBtn_ = mkIcon(jefe::qticons::remove(), "playlist.button.remove",
         "Remove the selected item (Delete)", "Remove", &PlaylistPanel_Qt::onRemoveClicked);
-    auto* upBtn = mkIcon(jefe::qticons::up(), "playlist.button.up",
-        "Move selected up (Shift+Up)", "Move Up", &PlaylistPanel_Qt::onUpClicked);
-    auto* downBtn = mkIcon(jefe::qticons::down(), "playlist.button.down",
-        "Move selected down (Shift+Down)", "Move Down", &PlaylistPanel_Qt::onDownClicked);
-    auto* clearBtn = mkIcon(jefe::qticons::trash(), "playlist.button.clear",
-        "Clear the whole playlist", "Clear", &PlaylistPanel_Qt::onClearClicked);
+    upBtn_ = mkIcon(jefe::qticons::up(), "playlist.button.up",
+        "Move the selected item up (Shift+Up)", "Move Up", &PlaylistPanel_Qt::onUpClicked);
+    downBtn_ = mkIcon(jefe::qticons::down(), "playlist.button.down",
+        "Move the selected item down (Shift+Down)", "Move Down", &PlaylistPanel_Qt::onDownClicked);
+    clearBtn_ = mkIcon(jefe::qticons::trash(), "playlist.button.clear",
+        "Remove every item from the playlist", "Clear", &PlaylistPanel_Qt::onClearClicked);
     auto* loadBtn = mkIcon(jefe::qticons::folder(), "playlist.button.load",
-        "Load a .jpl playlist", "Load…", &PlaylistPanel_Qt::onLoadClicked);
-    auto* saveBtn = mkIcon(jefe::qticons::save(), "playlist.button.save",
-        "Save the playlist to a .jpl", "Save…", &PlaylistPanel_Qt::onSaveClicked);
+        "Open a .jpl playlist (replaces this one)…", "Load…", &PlaylistPanel_Qt::onLoadClicked);
+    saveBtn_ = mkIcon(jefe::qticons::save(), "playlist.button.save",
+        "Save the playlist as a .jpl…", "Save…", &PlaylistPanel_Qt::onSaveClicked);
 
     compactCheck_ = new QCheckBox("Compact", this);
     compactCheck_->setObjectName("playlist.check.compact");
+    compactCheck_->setToolTip("Hide each item's track details");
     compactCheck_->setChecked(s.value(kCompactKey, true).toBool());
     connect(compactCheck_, &QCheckBox::toggled, this, [this](bool on) {
         QSettings st; st.setValue(kCompactKey, on); refreshList();
@@ -221,6 +268,7 @@ PlaylistPanel_Qt::PlaylistPanel_Qt(QWidget* parent) : QWidget(parent) {
 
     fullPathsCheck_ = new QCheckBox("Full paths", this);
     fullPathsCheck_->setObjectName("playlist.check.fullpaths");
+    fullPathsCheck_->setToolTip("Show each track's full path instead of its file name");
     fullPathsCheck_->setChecked(s.value(kFullPathsKey, false).toBool());
     connect(fullPathsCheck_, &QCheckBox::toggled, this, [this](bool on) {
         QSettings st; st.setValue(kFullPathsKey, on); refreshList();
@@ -228,32 +276,43 @@ PlaylistPanel_Qt::PlaylistPanel_Qt(QWidget* parent) : QWidget(parent) {
 
     autoAdvanceCheck_ = new QCheckBox("Auto-advance", this);
     autoAdvanceCheck_->setObjectName("playlist.check.autoadvance");
+    autoAdvanceCheck_->setToolTip(
+        "When an item plays to its end in play-once mode, load and play the next item");
     autoAdvanceCheck_->setChecked(s.value(kAutoAdvKey, false).toBool());
-    connect(autoAdvanceCheck_, &QCheckBox::toggled, this, [](bool on) {
-        QSettings st; st.setValue(kAutoAdvKey, on);
-    });
 
     loopCheck_ = new QCheckBox("Loop playlist", this);
     loopCheck_->setObjectName("playlist.check.loop");
+    loopCheck_->setToolTip("After the last item, auto-advance goes back to the first");
     loopCheck_->setChecked(s.value(kLoopKey, false).toBool());
+    loopCheck_->setEnabled(autoAdvanceCheck_->isChecked());   // only auto-advance reads it
     connect(loopCheck_, &QCheckBox::toggled, this, [](bool on) {
         QSettings st; st.setValue(kLoopKey, on);
+    });
+    connect(autoAdvanceCheck_, &QCheckBox::toggled, this, [this](bool on) {
+        QSettings st; st.setValue(kAutoAdvKey, on);
+        loopCheck_->setEnabled(on);
     });
 
     scaleOverrideCheck_ = new QCheckBox("Scale override", this);
     scaleOverrideCheck_->setObjectName("playlist.check.scaleoverride");
+    scaleOverrideCheck_->setToolTip("Load every item's tracks at this decode scale");
     scaleOverrideCheck_->setChecked(s.value(kScaleOnKey, false).toBool());
     scaleCombo_ = new QComboBox(this);
     scaleCombo_->setObjectName("playlist.combo.scale");
-    scaleCombo_->addItem("100", 100);
-    scaleCombo_->addItem("50", 50);
-    scaleCombo_->addItem("25", 25);
+    scaleCombo_->setToolTip("Decode scale for playlist loads");
+    scaleCombo_->setAccessibleName("Scale override percentage");
+    scaleCombo_->addItem("100%", 100);
+    scaleCombo_->addItem("50%", 50);
+    scaleCombo_->addItem("25%", 25);
     {
         int idx = scaleCombo_->findData(s.value(kScaleValKey, 100).toInt());
         scaleCombo_->setCurrentIndex(idx < 0 ? 0 : idx);
     }
+    scaleCombo_->setEnabled(scaleOverrideCheck_->isChecked());
     connect(scaleOverrideCheck_, &QCheckBox::toggled, this, [this](bool on) {
-        QSettings st; st.setValue(kScaleOnKey, on); applyScaleOverride();
+        QSettings st; st.setValue(kScaleOnKey, on);
+        scaleCombo_->setEnabled(on);
+        applyScaleOverride();
     });
     connect(scaleCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int) {
@@ -263,7 +322,7 @@ PlaylistPanel_Qt::PlaylistPanel_Qt(QWidget* parent) : QWidget(parent) {
 
     status_ = new QLabel(this);
     status_->setObjectName("playlist.status.label");
-    status_->setStyleSheet("color:#888; font-style:italic;");
+    status_->setProperty("listSecondary", true);
 
     // Rows wrap (FlowLayout) so narrow docks never overlap controls.
     using namespace jefe::qt::ui;
@@ -276,42 +335,54 @@ PlaylistPanel_Qt::PlaylistPanel_Qt(QWidget* parent) : QWidget(parent) {
         h->addWidget(w);
         return box;
     };
+    // Buttons sit in groups (add | reorder and remove | file | clear) that wrap
+    // whole: 4 px inside a group, 8 px between groups. Clear, the one action that
+    // empties the list, sits last, away from the per-item buttons.
+    auto group = [](QWidget* host, std::initializer_list<QWidget*> ws) {
+        auto* box = new QWidget(host);
+        auto* h = new QHBoxLayout(box);
+        applyRowMetrics(h, kGapTight);
+        for (QWidget* w : ws) h->addWidget(w);
+        return box;
+    };
     auto* row1Host = new QWidget(this);
-    auto* row1 = new FlowLayout_Qt(row1Host, 0, kGapTight, kGapTight);
-    for (QWidget* w : {static_cast<QWidget*>(addCurBtn), static_cast<QWidget*>(addFilesBtn),
-                       static_cast<QWidget*>(removeBtn), static_cast<QWidget*>(upBtn),
-                       static_cast<QWidget*>(downBtn), static_cast<QWidget*>(clearBtn),
-                       static_cast<QWidget*>(loadBtn), static_cast<QWidget*>(saveBtn)})
-        row1->addWidget(w);
+    auto* row1 = new FlowLayout_Qt(row1Host, 0, kGap, kGapTight);
+    row1->addWidget(group(row1Host, {addCurBtn, addFilesBtn}));
+    row1->addWidget(group(row1Host, {upBtn_, downBtn_, removeBtn_}));
+    row1->addWidget(group(row1Host, {loadBtn, saveBtn_}));
+    row1->addWidget(group(row1Host, {clearBtn_}));
 
+    // View options, then playback/load options.
     auto* row2Host = new QWidget(this);
     auto* row2 = new FlowLayout_Qt(row2Host, 0, kGap, kGapTight);
     row2->addWidget(wrapped(row2Host, compactCheck_));
     row2->addWidget(wrapped(row2Host, fullPathsCheck_));
-    {   // The override and its percentage wrap together.
-        auto* scalePair = new QWidget(row2Host);
-        auto* h = new QHBoxLayout(scalePair);
-        applyRowMetrics(h, kGapTight);
-        useWidgetRect(scaleOverrideCheck_);   // the native layout rect is narrower than its paint
-        h->addWidget(scaleOverrideCheck_);
-        h->addWidget(scaleCombo_);
-        row2->addWidget(scalePair);
-    }
 
     auto* row3Host = new QWidget(this);
     auto* row3 = new FlowLayout_Qt(row3Host, 0, kGap, kGapTight);
     row3->addWidget(wrapped(row3Host, autoAdvanceCheck_));
     row3->addWidget(wrapped(row3Host, loopCheck_));
+    {   // The override and its percentage wrap together.
+        auto* scalePair = new QWidget(row3Host);
+        auto* h = new QHBoxLayout(scalePair);
+        applyRowMetrics(h, kGapTight);
+        useWidgetRect(scaleOverrideCheck_);   // the native layout rect is narrower than its paint
+        h->addWidget(scaleOverrideCheck_);
+        h->addWidget(scaleCombo_);
+        row3->addWidget(scalePair);
+    }
 
     for (QWidget* host : {row1Host, row2Host, row3Host}) keepMinHeightForWidth(host);
 
     auto* outer = new QVBoxLayout(this);
     applyGroupMetrics(outer);
+    // Summary line over the list, as in the Notes dock.
+    outer->addWidget(status_);
     outer->addWidget(list_, 1);
     outer->addWidget(row1Host);
+    outer->addSpacing(kGapTight);   // 12 px between the buttons and the options
     outer->addWidget(row2Host);
     outer->addWidget(row3Host);
-    outer->addWidget(status_);
 
     applyScaleOverride();   // seed override from restored state
     refreshList();
@@ -327,6 +398,26 @@ int PlaylistPanel_Qt::selectedRow() const {
     return list_ ? list_->currentRow() : -1;
 }
 
+void PlaylistPanel_Qt::updateActionButtons() {
+    const int r = selectedRow();
+    const int n = list_->count();
+    removeBtn_->setEnabled(r >= 0);
+    upBtn_->setEnabled(r > 0);
+    downBtn_->setEnabled(r >= 0 && r < n - 1);
+    clearBtn_->setEnabled(n > 0);
+    saveBtn_->setEnabled(n > 0);
+}
+
+void PlaylistPanel_Qt::updateStatus() {
+    const int n = list_->count();
+    const int loaded = jefe::qt::currentContentIsPlaylistItem()
+                       ? jefe::qt::getSelectedPlaylistItem() : -1;
+    if (n == 0) status_->setText("No items");
+    else if (loaded >= 0 && loaded < n)
+        status_->setText(QString("%1  ·  item %2 loaded").arg(itemCount(n)).arg(loaded + 1));
+    else status_->setText(itemCount(n));
+}
+
 void PlaylistPanel_Qt::refreshList() {
     const int prev = list_->currentRow();
     list_->clear();
@@ -337,7 +428,7 @@ void PlaylistPanel_Qt::refreshList() {
     for (int i = 0; i < (int)names.size(); ++i) {
         auto* card = new PlaylistItemCard(
             i, QString::fromStdString(names[i]), expanded, fullPaths, list_);
-        card->setSelectedHighlight(i == selected);
+        card->setLoaded(i == selected);
         connect(card, &PlaylistItemCard::loadRequested,
                 this, &PlaylistPanel_Qt::loadRow);
         connect(card, &PlaylistItemCard::removeRequested, this, [this](int r) {
@@ -356,10 +447,9 @@ void PlaylistPanel_Qt::refreshList() {
         it->setSizeHint(QSize(0, card->sizeHint().height()));
         list_->setItemWidget(it, card);
     }
-    status_->setText(names.empty()
-        ? QString("Playlist is empty.")
-        : QString("%1 items").arg(names.size()));
     if (prev >= 0 && prev < list_->count()) list_->setCurrentRow(prev);
+    updateStatus();
+    updateActionButtons();
 }
 
 void PlaylistPanel_Qt::onAddCurrent() {
@@ -372,7 +462,7 @@ void PlaylistPanel_Qt::onAddFiles() {
     QSettings s;
     const QString seed = s.value(kLastDirKey, QDir::homePath()).toString();
     const QStringList chosen = QFileDialog::getOpenFileNames(
-        this, "Add files to playlist", seed,
+        this, "Add Files to Playlist", seed,
         "Image sequences (*.dpx *.exr *.jpg *.jpeg *.png *.tif *.tiff *.tga *.bmp);;"
         "All files (*)");
     if (chosen.isEmpty()) return;
@@ -416,18 +506,19 @@ void PlaylistPanel_Qt::onSaveClicked() {
     QSettings s;
     const QString seed = s.value(kLastDirKey, QDir::homePath()).toString();
     QString chosen = QFileDialog::getSaveFileName(
-        this, "Save playlist", seed, "JefeCheck playlist (*.jpl)");
+        this, "Save Playlist", seed, "JefeCheck playlist (*.jpl)");
     if (chosen.isEmpty()) return;
     s.setValue(kLastDirKey, QFileInfo(chosen).absolutePath());
     jefe::qt::savePlaylistFile(chosen.toStdString());
-    status_->setText(QString("Saved %1 items").arg(list_->count()));
+    status_->setText(QString("Saved %1 to %2")
+                         .arg(itemCount(list_->count()), QFileInfo(chosen).fileName()));
 }
 
 void PlaylistPanel_Qt::onLoadClicked() {
     QSettings s;
     const QString seed = s.value(kLastDirKey, QDir::homePath()).toString();
     const QString chosen = QFileDialog::getOpenFileName(
-        this, "Load playlist", seed, "JefeCheck playlist (*.jpl);;All files (*)");
+        this, "Open Playlist", seed, "JefeCheck playlist (*.jpl);;All files (*)");
     if (chosen.isEmpty()) return;
     s.setValue(kLastDirKey, QFileInfo(chosen).absolutePath());
     jefe::qt::loadPlaylistFile(chosen.toStdString());
@@ -437,7 +528,7 @@ void PlaylistPanel_Qt::onLoadClicked() {
 void PlaylistPanel_Qt::loadRow(int row) {
     if (row < 0 || row >= list_->count()) return;
     jefe::qt::loadPlaylistItem(row);
-    refreshList();   // refresh highlight
+    refreshList();   // refresh the loaded marker
 }
 
 void PlaylistPanel_Qt::advanceToNext() {
@@ -457,19 +548,25 @@ void PlaylistPanel_Qt::advanceToNext() {
 }
 
 void PlaylistPanel_Qt::showContextMenu(const QPoint& pos) {
+    // Right-click acts on the row under the pointer, not on an older selection.
+    if (QListWidgetItem* under = list_->itemAt(pos)) list_->setCurrentItem(under);
     const int r = list_->currentRow();
+    const int n = list_->count();
     QMenu menu(this);
     QAction* load = menu.addAction("Load");
-    QAction* append = menu.addAction("Append tracks…");
+    QAction* append = menu.addAction("Append Tracks…");
     QAction* remove = menu.addAction("Remove");
     menu.addSeparator();
-    QAction* up = menu.addAction("Move up");
-    QAction* down = menu.addAction("Move down");
+    QAction* up = menu.addAction("Move Up");
+    QAction* down = menu.addAction("Move Down");
     menu.addSeparator();
-    QAction* full = menu.addAction("Show full paths");
+    QAction* full = menu.addAction("Show Full Paths");
     full->setCheckable(true); full->setChecked(fullPathsCheck_->isChecked());
-    QAction* compact = menu.addAction("Compact view");
+    QAction* compact = menu.addAction("Compact View");
     compact->setCheckable(true); compact->setChecked(compactCheck_->isChecked());
+    for (QAction* a : {load, append, remove}) a->setEnabled(r >= 0);
+    up->setEnabled(r > 0);
+    down->setEnabled(r >= 0 && r < n - 1);
     QAction* picked = menu.exec(list_->viewport()->mapToGlobal(pos));
     if (!picked) return;
     if (picked == load && r >= 0) loadRow(r);
@@ -482,7 +579,7 @@ void PlaylistPanel_Qt::showContextMenu(const QPoint& pos) {
         QSettings s;
         const QString seed = s.value(kLastDirKey, QDir::homePath()).toString();
         const QStringList files = QFileDialog::getOpenFileNames(
-            this, "Append tracks", seed, "All files (*)");
+            this, "Append Tracks", seed, "All files (*)");
         if (files.isEmpty()) return;
         std::vector<std::string> paths;
         for (const auto& p : files) paths.push_back(p.toStdString());

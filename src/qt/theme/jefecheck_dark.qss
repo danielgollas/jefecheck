@@ -345,3 +345,16 @@ PlateCard_Qt[active="true"] { border: 1px solid #d4771e; }
 PlateCard_Qt[offscreen="true"] QLabel { color: #6a6a6a; }
 PlateCard_Qt[offscreen="true"] { border: 1px dashed #3a3a3a; }
 PlateCard_Qt[offscreen="true"][active="true"] { border-color: #d4771e; }
+
+/* Playlist and Notes docks: secondary text (index, track details, status lines),
+   the accent-outlined selection behind playlist cards (cards paint over the item,
+   so a solid orange fill would sit under light text), and borderless per-card
+   buttons that show their frame on hover and focus. */
+QLabel[listSecondary="true"] { color: #a0a0a0; }
+QListView[cardList="true"]::item { border: 1px solid transparent; border-radius: 4px; }
+QListView[cardList="true"]::item:hover { background: #242424; }
+QListView[cardList="true"]::item:selected { background: #2e2620; border-color: #d4771e; }
+QWidget[cardDetail="true"] { background: transparent; }
+PlaylistItemCard QToolButton[iconOnly="true"] { border-color: transparent; background: transparent; }
+PlaylistItemCard QToolButton[iconOnly="true"]:hover { border-color: #4a4a4a; background: #2d2d2d; }
+PlaylistItemCard QToolButton[iconOnly="true"]:focus { border-color: #a8631f; }
