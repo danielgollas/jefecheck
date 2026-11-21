@@ -1,5 +1,5 @@
 // A reusable collapsible "accordion" section with a Nuke/Maya-style disclosure
-// header: a full-width header row (▸/▾ triangle + title) that toggles a content
+// header: a full-width header row (chevron + title) that toggles a content
 // area. Qt has no native accordion widget (QToolBox is single-open and dated;
 // a checkable QGroupBox reads as a clunky checkbox), so pro DCC apps roll their
 // own — this is that, as a small reusable widget.

@@ -1,13 +1,18 @@
 #include "CollapsibleSection_qt.h"
 #include "UiMetrics_qt.h"
+#include "qticons.h"
 
+#include <QIcon>
+#include <QPixmap>
 #include <QToolButton>
 #include <QVBoxLayout>
 
 namespace {
 
 // Self-contained dark styling: a subtle header bar with hover state and divider,
-// a slightly inset content area, and Qt's native arrow (crisp at any DPI).
+// a slightly inset content area, and the shared qticons chevron (the same glyph the
+// FX cards collapse with). The header takes Tab focus; focus shows as the accent
+// underline the theme uses for focused fields.
 const char* kSectionStyle = R"(
 QToolButton#collapsible_header {
     background: #26262b;
@@ -20,7 +25,8 @@ QToolButton#collapsible_header {
     text-align: left;
 }
 QToolButton#collapsible_header:hover  { background: #2e2e34; color: #d6d6db; }
-QToolButton#collapsible_header:checked { color: #e4e4e8; }
+QToolButton#collapsible_header:checked { color: #e4e4e8; background: #26262b; }
+QToolButton#collapsible_header:focus { border-bottom: 1px solid #a8631f; }
 QWidget#collapsible_content { background: transparent; }
 )";
 
@@ -36,10 +42,13 @@ CollapsibleSection::CollapsibleSection(const QString& title, QWidget* parent)
     header_->setCheckable(true);
     header_->setChecked(false);
     header_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    header_->setArrowType(Qt::RightArrow);
+    header_->setIconSize(QSize(jefe::qt::ui::kIconPx, jefe::qt::ui::kIconPx));
     header_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     header_->setCursor(Qt::PointingHandCursor);
-    header_->setFocusPolicy(Qt::NoFocus);
+    // Keyboard reach: Tab lands on the header, Space toggles it (QAbstractButton).
+    header_->setFocusPolicy(Qt::StrongFocus);
+    header_->setToolTip(tr("Show or hide this section"));
+    applyArrow(false);
 
     content_ = new QWidget(this);
     content_->setObjectName("collapsible_content");
@@ -87,5 +96,12 @@ void CollapsibleSection::setTitle(const QString& title) {
 }
 
 void CollapsibleSection::applyArrow(bool expanded) {
-    header_->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
+    // The light glyph in both states: the header is checkable only to hold the open state,
+    // and the accent "on" glyph would mark every open section as a selection.
+    const QPixmap glyph = jefe::qticons::chevron(expanded).pixmap(
+        QSize(jefe::qt::ui::kIconPx, jefe::qt::ui::kIconPx), 2.0, QIcon::Normal, QIcon::Off);
+    QIcon icon;
+    icon.addPixmap(glyph, QIcon::Normal, QIcon::Off);
+    icon.addPixmap(glyph, QIcon::Normal, QIcon::On);
+    header_->setIcon(icon);
 }
