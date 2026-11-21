@@ -1763,7 +1763,7 @@ void RemoteDialog_Qt::applyUiPreview() {
     cloudMaxPeersSpin_->setValue(6);
     cloudSessionCodeEdit_->setText("JEFE-6ZDN");
     cloudCopyBtn_->setEnabled(true);
-    cloudAccountLabel_->setText("gollas@gmail.com");
+    cloudAccountLabel_->setText("reviewer@example.com");
     cloudResultBox_->setVisible(true);
 
     // Credits in the header, host-only. Same HH:MM:SS as the admin console,

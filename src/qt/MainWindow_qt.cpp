@@ -4867,7 +4867,7 @@ QMessageBox* MainWindow_Qt::makeAboutBox() {
     box->setText(tr("JefeCheck %1").arg(QStringLiteral("1.7.0")));
     box->setInformativeText(
         tr("<p>Frame review, playback and color correction for film and TV.</p>"
-           "<p>By Daniel Gollas &lt;gollas@jefecorp.com&gt;<br>"
+           "<p>By Daniel Gollas<br>"
            "Written 2006 to 2014, released as open source in 2026 under the "
            "GNU GPL, version 2 or later.</p>"
            "<p><a href='https://github.com/danielgollas/jefecheck'>"

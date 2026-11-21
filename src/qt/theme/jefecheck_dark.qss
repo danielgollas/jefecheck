@@ -8,7 +8,7 @@
  *   muted text    #a0a0a0
  *   accent        #d4771e  (orange — active selections / focus rings)
  *   accent dim    #b86819  (hover)
- *   error         #d44b4b
+ *   error         #e0836c  (5.9:1 on #202020)
  *   warn          #d4a01e
  */
 
@@ -331,7 +331,7 @@ QLabel[formSection="true"] { color: #9a9a9a; font-weight: 600; margin-top: 8px; 
    two problem tones, all at least 4.5:1 on the dialog ground. */
 QLabel[tone="hint"] { color: #a0a0a0; }
 QLabel[tone="warning"] { color: #d4a13c; }
-QLabel[tone="error"] { color: #e06666; }
+QLabel[tone="error"] { color: #e0836c; }
 /* A field's label greys out with its disabled field. */
 QLabel:disabled { color: #6a6a6a; }
 
@@ -406,3 +406,12 @@ AspectCropCombo_Qt:focus { border-color: #a8631f; }
 
 /* Timeline transport captions (Frame / In / Out / FPS): the muted text colour. */
 TimelinePanel_Qt QLabel[timelineCaption="true"] { color: #a0a0a0; }
+
+/* Dock titles: a quiet separator instead of the macOS style's bright #bfbfbf line.
+ * The Plate Manager's custom title bar (PlateDockTitleBar_qt.cpp) paints the same line. */
+QDockWidget::title {
+    background-color: #202020;
+    border-bottom: 1px solid #3a3a3a;
+    padding: 4px 8px;
+    text-align: center;
+}

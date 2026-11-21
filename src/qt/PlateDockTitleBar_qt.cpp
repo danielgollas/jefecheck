@@ -112,10 +112,9 @@ PlateDockTitleBar_Qt::PlateDockTitleBar_Qt(QDockWidget* dock, QWidget* map) : QW
 void PlateDockTitleBar_Qt::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.fillRect(rect(), palette().window());
-#ifdef Q_OS_MACOS
-    // The 1 px separator the macOS style draws under a native dock title (sampled: #bfbfbf).
-    p.fillRect(QRect(0, height() - 1, width(), 1), QColor(0xbf, 0xbf, 0xbf));
-#endif
+    // The same quiet 1 px separator the theme draws under every other dock title
+    // (QDockWidget::title in jefecheck_dark.qss).
+    p.fillRect(QRect(0, height() - 1, width(), 1), QColor(0x3a, 0x3a, 0x3a));
 }
 
 QSize PlateDockTitleBar_Qt::sizeHint() const {
