@@ -340,8 +340,23 @@ QProgressBar::chunk { background: #d4771e; border-radius: 2px; }
 
 /* Plate Manager cards: grey captions beside their fields, the orange active-plate
    border, and the offscreen look for a plate the viewport layout doesn't show. */
-PlateCard_Qt QLabel[plateCaption="true"] { color: #888; }
+PlateCard_Qt QLabel[plateCaption="true"] { color: #a0a0a0; }
 PlateCard_Qt[active="true"] { border: 1px solid #d4771e; }
-PlateCard_Qt[offscreen="true"] QLabel { color: #6a6a6a; }
+PlateCard_Qt[offscreen="true"] QLabel { color: #888888; }
 PlateCard_Qt[offscreen="true"] { border: 1px dashed #3a3a3a; }
 PlateCard_Qt[offscreen="true"][active="true"] { border-color: #d4771e; }
+
+/* Aspect face on the plate card: a combo-like field (the combo fill, border and
+   hover), so it reads as a value picker beside the Track/Layer/LUT combos. */
+AspectCropCombo_Qt {
+    background-color: #242424;
+    border: 1px solid #3d3d3d;
+    border-radius: 4px;
+    color: #dcdcdc;
+    padding: 0 4px;
+}
+AspectCropCombo_Qt:hover { background-color: #242424; border-color: #4a4a4a; color: #dcdcdc; }
+AspectCropCombo_Qt:focus { border-color: #a8631f; }
+
+/* Timeline transport captions (Frame / In / Out / FPS): the muted text colour. */
+TimelinePanel_Qt QLabel[timelineCaption="true"] { color: #a0a0a0; }
