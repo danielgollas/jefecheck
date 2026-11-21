@@ -7,6 +7,7 @@
 #include "UiMetrics_qt.h"
 
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QStyle>
@@ -21,6 +22,7 @@ LoadWindowDialog_Qt::LoadWindowDialog_Qt(GlViewport_Qt* viewport, QWidget* paren
     setModal(false);
 
     auto* outer = new QVBoxLayout(this);
+    jefe::qt::ui::applyGroupMetrics(outer);
 
     // Strip grid: FlowLayout so 2x2 default reflows to 4x1 at narrow widths.
     auto* gridHost = new QWidget(this);
@@ -40,15 +42,23 @@ LoadWindowDialog_Qt::LoadWindowDialog_Qt(GlViewport_Qt* viewport, QWidget* paren
     scroll->setObjectName("dialog.loadwindow.scroll");
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
-        scroll->setWidget(gridHost);
+    scroll->setWidget(gridHost);
     outer->addWidget(scroll, /*stretch=*/1);
 
-    // Load All button anchored at the bottom.
+    // Footer: what the window does while open, and Load All anchored right.
     auto* row = new QHBoxLayout();
-    row->addStretch(1);
+    jefe::qt::ui::applyRowMetrics(row, jefe::qt::ui::kGapGroup);
+    auto* hint = new QLabel("The plates preview each track while this window is open.", this);
+    hint->setObjectName("dialog.loadwindow.hint");
+    hint->setStyleSheet("color: #a0a0a0;");
+    hint->setWordWrap(true);
+    hint->setMinimumHeight(jefe::qt::ui::kControlH);
+    row->addWidget(hint, /*stretch=*/1);
     loadAll_ = new QPushButton("Load All", this);
     loadAll_->setObjectName("dialog.loadwindow.button.loadAll");
+    loadAll_->setToolTip("Close this window and load every track that has a file (Return)");
     loadAll_->setDefault(true);
+    jefe::qt::ui::useWidgetRect(loadAll_);   // lines up with the hint beside it
     row->addWidget(loadAll_);
     outer->addLayout(row);
 
@@ -63,7 +73,7 @@ LoadWindowDialog_Qt::LoadWindowDialog_Qt(GlViewport_Qt* viewport, QWidget* paren
                      style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, this) +
                      om.left() + om.right() + 2 * scroll->frameWidth();
     setMinimumSize(minW, 360);
-    resize(620, 720);
+    resize(620, 640);   // four strips and the footer, no scrollbar
 }
 
 void LoadWindowDialog_Qt::showEvent(QShowEvent* e) {
