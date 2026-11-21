@@ -32,7 +32,7 @@ public:
     // Called by the dialog when a drop while modal-open targets this strip.
     void setFilenameFromDrop(const QString& path);
 
-    // Elided to the strip's content width so a long string cannot widen the strip.
+    // Elided to the label's width beside the header, so a long string cannot widen the strip.
     void setEstimatesText(const QString& text);
 
     // Height is the content's height at the strip's own width: the flow rows
@@ -71,6 +71,8 @@ private:
     // No-op while the line edit has focus so the user can edit the
     // untruncated path.
     void applyElidedFilenameText();
+    // Elide estimatesFull_ to the estimates label's current width.
+    void applyElidedEstimates();
 
     int trackIdx_;
     bool refreshing_ = false;
@@ -80,6 +82,8 @@ private:
     // when the widget isn't focused; we restore the original on focus
     // in and re-elide on focus out / resize.
     QString displayPath_;
+    // Full estimates line; the label shows it elided to its width.
+    QString estimatesFull_;
 
     // Cached digit-range highlight derived from filenameGeneric in
     // refreshFromGUI. We cache here (rather than only on the widget)
