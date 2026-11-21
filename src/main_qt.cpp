@@ -13,6 +13,7 @@
 #include <QFont>
 #include <QImage>
 #include <QPainter>
+#include <QPalette>
 #include <QPixmap>
 #include <QTimer>
 
@@ -63,6 +64,13 @@
 extern gfcSettings sett;
 
 static void applyDarkTheme(QApplication& qapp) {
+    // Rich-text links (About, the Render "Show in folder" link) take their colour from the
+    // palette, which a style sheet cannot set: use the theme's light accent, not system blue.
+    QPalette pal = qapp.palette();
+    pal.setColor(QPalette::Link, QColor(0xe8, 0xb8, 0x84));
+    pal.setColor(QPalette::LinkVisited, QColor(0xe8, 0xb8, 0x84));
+    qapp.setPalette(pal);
+
     // Look for the theme next to the binary (`./theme/jefecheck_dark.qss`), then the source tree,
     // then the copy compiled in via theme.qrc, which always exists (bundles built outside the
     // repo have neither file path).

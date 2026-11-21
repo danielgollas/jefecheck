@@ -122,14 +122,18 @@ QSpinBox::down-button, QDoubleSpinBox::down-button {
 }
 QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
 QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover { background: #2a2620; }
+/* Arrows are small PNG chevrons from theme.qrc (a border-triangle arrow is not
+   supported by Qt and draws as a grey bar); @2x files serve Retina and 1.5x. */
 QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
-    width: 0; height: 0; border-left: 3px solid transparent;
-    border-right: 3px solid transparent; border-bottom: 4px solid #9a9a9a;
+    image: url(:/theme/spin-up.png); width: 8px; height: 5px;
 }
 QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
-    width: 0; height: 0; border-left: 3px solid transparent;
-    border-right: 3px solid transparent; border-top: 4px solid #9a9a9a;
+    image: url(:/theme/spin-down.png); width: 8px; height: 5px;
 }
+QSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:disabled,
+QSpinBox::up-arrow:off, QDoubleSpinBox::up-arrow:off { image: url(:/theme/spin-up-disabled.png); }
+QSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:disabled,
+QSpinBox::down-arrow:off, QDoubleSpinBox::down-arrow:off { image: url(:/theme/spin-down-disabled.png); }
 
 QComboBox {
     background-color: #242424;
@@ -148,12 +152,10 @@ QComboBox::drop-down {
     width: 18px;
     border: none;
 }
-QComboBox::down-arrow { image: none; width: 0; height: 0;
-    border-left: 4px solid transparent;
-    border-right: 4px solid transparent;
-    border-top: 5px solid #9a9a9a;
+QComboBox::down-arrow { image: url(:/theme/chevron-down.png); width: 10px; height: 6px;
     margin-right: 6px;
 }
+QComboBox::down-arrow:disabled { image: url(:/theme/chevron-down-disabled.png); }
 QComboBox QAbstractItemView {
     background-color: #1c1c1c;
     border: 1px solid #3d3d3d;
@@ -307,6 +309,37 @@ QStatusBar {
     color: #a0a0a0;
     border-top: 1px solid #3a3a3a;
 }
+
+/* ---- Shell: keyboard focus, menus, form headings, hints, progress states ----
+   Additive rules; the selectors above and below stay as they are. */
+
+/* Keyboard focus on buttons, check boxes and lists: the dim accent border the
+   text fields use (#a8631f, 3.7:1 on the dialog ground), kept apart from the
+   brighter :checked border. */
+QPushButton:focus, QToolButton:focus { border-color: #a8631f; }
+QPushButton:checked:focus, QToolButton:checked:focus { border-color: #d4771e; }
+QCheckBox::indicator:focus, QRadioButton::indicator:focus { border-color: #a8631f; }
+QListView:focus, QTreeView:focus, QTableView:focus { border-color: #a8631f; }
+
+/* Disabled menu items (an empty Recent Sessions, and so on). */
+QMenu::item:disabled { color: #6a6a6a; background: transparent; }
+
+/* A heading inside a form (Preferences, System Specs): muted and semibold, with
+   more room above than below so it starts a group. */
+QLabel[formSection="true"] { color: #9a9a9a; font-weight: 600; margin-top: 8px; }
+/* Secondary text (field notes, empty states, a dialog's status line) and the
+   two problem tones, all at least 4.5:1 on the dialog ground. */
+QLabel[tone="hint"] { color: #a0a0a0; }
+QLabel[tone="warning"] { color: #d4a13c; }
+QLabel[tone="error"] { color: #e06666; }
+/* A field's label greys out with its disabled field. */
+QLabel:disabled { color: #6a6a6a; }
+
+/* Progress state: setProperty("state", ...) then re-polish. Running keeps the
+   orange chunk above; done is green, stopped (cancelled or failed) is amber. */
+QProgressBar[state="done"]::chunk { background: #2e9e4f; }
+QProgressBar[state="stopped"]::chunk { background: #b07a1e; }
+QProgressBar[thin="true"] { min-height: 6px; max-height: 6px; border-radius: 3px; }
 
 QSplitter::handle { background: #3a3a3a; }
 QSplitter::handle:horizontal { width: 4px; }
