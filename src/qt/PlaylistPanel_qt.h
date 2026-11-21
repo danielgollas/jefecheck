@@ -13,8 +13,8 @@ class QPushButton;
 class QToolButton;
 class QVBoxLayout;
 
-// One playlist row: header (drag handle, index, name, track chips, collapse
-// chevron) + a collapsible per-track detail body. Dumb widget — it emits
+// One playlist row: header (index or loaded marker, name, collapse chevron,
+// remove) + a collapsible per-track detail body. Dumb widget — it emits
 // intent signals; PlaylistPanel_Qt does the bridge calls.
 class PlaylistItemCard : public QWidget {
     Q_OBJECT
@@ -23,7 +23,7 @@ public:
                      bool fullPaths, QWidget* parent = nullptr);
     void setExpanded(bool on);
     bool isExpanded() const { return expanded_; }
-    void setSelectedHighlight(bool on);
+    void setLoaded(bool on);   // accent play marker in place of the index
 
 signals:
     void loadRequested(int index);
@@ -38,6 +38,7 @@ private:
     int index_;
     bool expanded_;
     bool fullPaths_;
+    QLabel* indexLabel_ = nullptr;
     QToolButton* chevron_ = nullptr;
     QWidget* detail_ = nullptr;
     QVBoxLayout* detailLayout_ = nullptr;
@@ -70,9 +71,16 @@ private:
     void loadRow(int row);
     void applyScaleOverride();
     void showContextMenu(const QPoint& pos);
+    void updateActionButtons();   // enabled state follows selection and count
+    void updateStatus();
     int  selectedRow() const;
 
     QListWidget* list_ = nullptr;
+    QPushButton* removeBtn_ = nullptr;
+    QPushButton* upBtn_ = nullptr;
+    QPushButton* downBtn_ = nullptr;
+    QPushButton* clearBtn_ = nullptr;
+    QPushButton* saveBtn_ = nullptr;
     QCheckBox* compactCheck_ = nullptr;
     QCheckBox* fullPathsCheck_ = nullptr;
     QCheckBox* autoAdvanceCheck_ = nullptr;
