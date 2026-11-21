@@ -4845,7 +4845,7 @@ void MainWindow_Qt::autoloadStep() {
 }
 
 // Surfaces whose owning plan has not landed yet: violations print but never fail the run.
-static const QStringList kDensityDeferred = {"dock.remote"};
+static const QStringList kDensityDeferred = {};
 
 QMessageBox* MainWindow_Qt::makeAboutBox() {
     auto* box = new QMessageBox(this);
@@ -5117,6 +5117,28 @@ int MainWindow_Qt::runHeadlessUiDensityTest(const QString& outDir) {
                 if (fxParamPanelWidget_) fxParamPanelWidget_->refresh();
             }
         }
+    }
+    // Remote dock in its two sample states (--ui-preview): the host's lobby with
+    // Admit/Deny rows and the joiner's waiting card, left-docked at its minimum.
+    if (remoteDock_ && remoteDialog_) {
+        for (auto* d : docks) d->hide();
+        for (const bool knocking : {false, true}) {
+            remoteDock_->setFloating(false);
+            addDockWidget(Qt::LeftDockWidgetArea, remoteDock_);
+            showRemoteUiPreview(knocking);
+            remoteDialog_->refreshConnectionState();   // the preview's state hides the connect forms
+            settle();
+            const int minW = std::max(remoteDock_->minimumWidth(), remoteDock_->widget()->minimumSizeHint().width());
+            resizeDocks({remoteDock_}, {minW}, Qt::Horizontal);
+            settle();
+            const QString state = knocking ? "knock" : "lobby";
+            record("dock.remote", QString("dock.remote %1 Left %2").arg(state).arg(remoteDock_->width()),
+                   remoteDock_->widget(), QString("dock.remote-%1-Left-%2").arg(state).arg(remoteDock_->width()),
+                   remoteDock_);
+            remoteDialog_->clearUiPreview();
+            remoteDialog_->refreshConnectionState();
+        }
+        remoteDock_->hide();
     }
     for (auto* d : docks) d->setVisible(wasVisible.value(d));
     // Take the seed item back out and restore the card view.

@@ -56,7 +56,7 @@ ReviewPackageDialog_Qt::ReviewPackageDialog_Qt(Gather gather, qint64 mediaBytes,
     includeMediaCheck_->setToolTip(tr("Copy the footage into the package so it opens anywhere. "
                                       "Untick when everyone reads the footage from shared storage: the package then "
                                       "looks for it at its original path, then by file name under "
-                                      "Preferences > Search Paths."));
+                                      "Preferences → Search Paths."));
     jefe::qt::ui::useWidgetRect(includeMediaCheck_);
     sizeLabel_ = new QLabel(this);
     sizeLabel_->setObjectName("dialog.package.size.label");

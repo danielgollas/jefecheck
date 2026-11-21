@@ -3,6 +3,7 @@
 #include "CollapsibleSection_qt.h"
 #include "SequenceLoadBridge_qt.h"
 #include "RemoteSessionGroups_qt.h"
+#include "UiMetrics_qt.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -49,74 +50,59 @@ const char* kHealthGood = "#5bb07a";
 const char* kHealthWarn = "#d6a15b";
 const char* kHealthGray = "#6a6a70";
 
-// Scoped stylesheet — a clean dark surface with a muted slate accent for the
-// primary (Host/Join) actions. Applied to the panel; children inherit.
+// Scoped stylesheet. The theme (jefecheck_dark.qss) sizes and colours every
+// control at the shared 24 px density; this adds only what the Remote dock
+// needs on top: muted section labels, the primary (accent) and danger buttons,
+// the joined Host/Cloud/Join segments, form cards and chat bubbles. No font
+// sizes or paddings here, so nothing drifts off 13 px text and 24 px rows.
 const char* kRemoteStyle = R"(
-#panel_remote { background: #1c1c1f; }
-#panel_remote QLabel { color: #c8c8cc; }
-#panel_remote QLabel[role="section"] {
-    color: #8a8a90; font-size: 11px; font-weight: 600; padding-top: 2px;
-}
-#panel_remote QLabel[role="status"] { color: #e8e8ea; font-size: 13px; }
-#panel_remote QLineEdit, #panel_remote QSpinBox {
-    background: #2a2a2e; border: 1px solid #3a3a40; border-radius: 6px;
-    padding: 6px 9px; color: #ececee; selection-background-color: #4a6172;
-}
-#panel_remote QLineEdit:focus, #panel_remote QSpinBox:focus {
-    border: 1px solid #55707f;
-}
-/* Discreet buttons: small, transparent, thin border with a subtle color hint. */
-#panel_remote QPushButton {
-    background: transparent; border: 1px solid #3a3a40; border-radius: 5px;
-    padding: 4px 12px; font-size: 11px; color: #cfcfd4;
-}
-#panel_remote QPushButton:hover { background: #2c2c31; border-color: #55707f; color: #e8e8ea; }
-#panel_remote QPushButton:disabled { background: transparent; color: #6a6a70; border-color: #333; }
-/* Primary (Start hosting / Connect / Send): a slate-tinted border + text hint. */
-#panel_remote QPushButton[accent="true"] {
-    background: transparent; border: 1px solid #4c6577; color: #a6c0d2; font-weight: 600;
-}
-#panel_remote QPushButton[accent="true"]:hover { background: #263038; border-color: #5f7d90; color: #cfe0ec; }
-#panel_remote QPushButton[danger="true"] {
-    background: transparent; border: 1px solid #4a3a3a; color: #c98b82;
-    padding: 3px 12px; font-size: 11px;
-}
-#panel_remote QPushButton[danger="true"]:hover {
-    background: #3a2a2a; border-color: #6a4444; color: #e0a097;
-}
-#panel_remote QPushButton[segment="true"] {
-    background: transparent; border: 1px solid #3a3a40; color: #9a9aa0;
-    padding: 5px 0; font-weight: 600; border-radius: 0; font-size: 11px;
-}
+#panel_remote QLabel[role="section"] { color: #a0a0a0; font-weight: 600; }
+/* Primary action (Start hosting, Host on JefeCheck Cloud, Join, Admit, Send):
+   the theme button with the accent hint at rest. Checked stays the theme's. */
+#panel_remote QPushButton[accent="true"] { border-color: #8a5a2a; color: #e8b884; font-weight: 600; }
+#panel_remote QPushButton[accent="true"]:hover { border-color: #d4771e; }
+#panel_remote QPushButton[accent="true"]:disabled { border-color: #2c2c2c; color: #666666; }
+#panel_remote QPushButton[danger="true"] { border-color: #5a3a3a; color: #e0836c; }
+#panel_remote QPushButton[danger="true"]:hover { background-color: #3a2a2a; border-color: #8a4a44; color: #f0a090; }
+#panel_remote QPushButton[segment="true"] { border-radius: 0; font-weight: 600; }
 #panel_remote QPushButton[segment="true"][segpos="left"] {
-    border-top-left-radius: 6px; border-bottom-left-radius: 6px;
+    border-top-left-radius: 4px; border-bottom-left-radius: 4px;
 }
-#panel_remote QPushButton[segment="true"][segpos="mid"] {
-    border-radius: 0; border-left: none;
-}
+#panel_remote QPushButton[segment="true"][segpos="mid"] { border-left: none; }
 #panel_remote QPushButton[segment="true"][segpos="right"] {
-    border-top-right-radius: 6px; border-bottom-right-radius: 6px; border-left: none;
+    border-top-right-radius: 4px; border-bottom-right-radius: 4px; border-left: none;
 }
-#panel_remote QPushButton[segment="true"]:hover { color: #cfcfd4; background: #2a2a2f; }
-#panel_remote QPushButton[segment="true"]:checked {
-    background: #263038; border-color: #4c6577; color: #bcd2e0;
+#panel_remote QWidget[card="true"] { background: #2a2a2a; border: 1px solid #3a3a3a; border-radius: 4px; }
+#panel_remote QListWidget { background: #1c1c1c; border: 1px solid #3a3a3a; border-radius: 4px; }
+#panel_remote QScrollArea[chatsurface="true"], #panel_remote QWidget[chatsurface="true"] {
+    background: #1c1c1c; border: 1px solid #3a3a3a; border-radius: 4px;
 }
-#panel_remote QWidget[card="true"] {
-    background: #232327; border: 1px solid #3a3a40; border-radius: 8px;
-    margin-top: 6px;
-}
-#panel_remote QListWidget, #panel_remote QTextEdit {
-    background: #202024; border: 1px solid #34343a; border-radius: 8px;
-    color: #dcdce0; padding: 4px;
-}
-/* Chat bubbles: alternating alignment, per-user color, phone-width. */
-#panel_remote QScrollArea[chatsurface="true"], #panel_remote QWidget[chatsurface="true"] { background: #202024; border: 1px solid #34343a; border-radius: 8px; }
-QFrame#chat_bubble { background: #2a2a2e; border: 1px solid #3a3a40; border-radius: 8px; }
+QFrame#chat_bubble { background: #2a2a2a; border: 1px solid #3a3a3a; border-radius: 4px; }
 QFrame#chat_bubble[self="true"] { background: #2e2620; border-color: #7a4a1e; }
-QLabel#chat_header { color: #9a9aa0; font-size: 10px; background: transparent; border: none; }
-QLabel#chat_message { color: #dcdce0; font-size: 12px; background: transparent; border: none; }
-QLabel#chat_system { color: #6a6a70; font-size: 10px; font-style: italic; background: transparent; border: none; }
+QLabel#chat_header { color: #a0a0a0; background: transparent; border: none; }
+QLabel#chat_message { color: #dcdcdc; background: transparent; border: none; }
+QLabel#chat_system { color: #a0a0a0; font-style: italic; background: transparent; border: none; }
 )";
+
+// Every form in the dock: no margins of its own, the grid's 8 px spacing, and
+// fields that fill the column (macOS forms otherwise keep them at sizeHint).
+void tuneForm(QFormLayout* form) {
+    form->setContentsMargins(0, 0, 0, 0);
+    form->setHorizontalSpacing(jefe::qt::ui::kGap);
+    form->setVerticalSpacing(jefe::qt::ui::kGap);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+}
+
+// A form card's own padding.
+void cardMargins(QLayout* l) {
+    l->setContentsMargins(jefe::qt::ui::kGapGroup, jefe::qt::ui::kGapGroup,
+                          jefe::qt::ui::kGapGroup, jefe::qt::ui::kGapGroup);
+}
+
+// The status dot and the participant health dots: one painted 9 px disc.
+void setDotColor(QLabel* dot, const QString& color) {
+    dot->setStyleSheet(QString("border-radius: 4px; background: %1;").arg(color));
+}
 
 // Build a Host form into `page` and expose its fields. Returns the page widget.
 QWidget* makeHostPage(QLineEdit*& nameOut, QSpinBox*& portOut,
@@ -136,10 +122,11 @@ QWidget* makeHostPage(QLineEdit*& nameOut, QSpinBox*& portOut,
     startBtnOut = new QPushButton("Start hosting", page);
     startBtnOut->setObjectName("remote.server.start.button");
     startBtnOut->setProperty("accent", true);
+    startBtnOut->setToolTip("Host a session on this computer; others join with its IP address and port");
 
     auto* form = new QFormLayout(page);
-    form->setContentsMargins(12, 14, 12, 12);
-    form->setSpacing(9);
+    tuneForm(form);
+    cardMargins(form);
     form->addRow("Name", nameOut);
     form->addRow("Port", portOut);
     form->addRow("Password", passwordOut);
@@ -225,8 +212,8 @@ QWidget* makeCloudPage(QComboBox*& groupOut, QPushButton*& newGroupOut,
                        QPushButton*& signOutOut) {
     auto* page = new QWidget();
     auto* v = new QVBoxLayout(page);
-    v->setContentsMargins(12, 14, 12, 12);
-    v->setSpacing(9);
+    cardMargins(v);
+    v->setSpacing(jefe::qt::ui::kGap);
 
     // --- Parent group -----------------------------------------------------
     groupOut = new QComboBox(page);
@@ -236,9 +223,10 @@ QWidget* makeCloudPage(QComboBox*& groupOut, QPushButton*& newGroupOut,
         "admission, password, timeout and capacity settings.");
     newGroupOut = new QPushButton("New…", page);
     newGroupOut->setObjectName("remote.cloud.newGroupBtn");
+    newGroupOut->setToolTip("Create a session group");
+    jefe::qt::ui::useWidgetRect(newGroupOut);
     auto* groupRow = new QHBoxLayout();
-    groupRow->setContentsMargins(0, 0, 0, 0);
-    groupRow->setSpacing(6);
+    jefe::qt::ui::applyRowMetrics(groupRow, jefe::qt::ui::kGapTight);
     groupRow->addWidget(groupOut, /*stretch*/ 1);
     groupRow->addWidget(newGroupOut);
 
@@ -247,8 +235,7 @@ QWidget* makeCloudPage(QComboBox*& groupOut, QPushButton*& newGroupOut,
     hostNameOut->setPlaceholderText("Session name");
 
     auto* form = new QFormLayout();
-    form->setContentsMargins(0, 0, 0, 0);
-    form->setSpacing(9);
+    tuneForm(form);
     form->addRow("Group", groupRow);
     form->addRow("Name", hostNameOut);
     v->addLayout(form);
@@ -277,18 +264,18 @@ QWidget* makeCloudPage(QComboBox*& groupOut, QPushButton*& newGroupOut,
     timeoutOut->setSuffix(" min");
     timeoutOut->setSpecialValueText("Never");
     timeoutOut->setToolTip(
-        "Closes the session — and stops charging credits — after this much "
-        "inactivity. Without it, a sleeping laptop can hold a session open and "
+        "Closes the session, and stops charging credits, after this much "
+        "inactivity. Without it a sleeping laptop can hold a session open and "
         "keep the meter running.");
 
     maxPeersOut = new QSpinBox(page);
     maxPeersOut->setObjectName("remote.cloud.maxParticipants");
     maxPeersOut->setRange(0, 64);
     maxPeersOut->setSpecialValueText("Unlimited");
+    maxPeersOut->setToolTip("The most people in the session at once, you included");
 
     auto* setForm = new QFormLayout();
-    setForm->setContentsMargins(0, 0, 0, 0);
-    setForm->setSpacing(9);
+    tuneForm(setForm);
     setForm->addRow(QString(), knockOut);
     setForm->addRow("Password", passwordOut);
     setForm->addRow("Idle timeout", timeoutOut);
@@ -298,18 +285,19 @@ QWidget* makeCloudPage(QComboBox*& groupOut, QPushButton*& newGroupOut,
     hostBtnOut = new QPushButton("Host on JefeCheck Cloud", page);
     hostBtnOut->setObjectName("remote.cloud.hostBtn");
     hostBtnOut->setProperty("accent", true);
+    hostBtnOut->setToolTip("Start the session on JefeCheck Cloud; it gives you a code to share");
     v->addWidget(hostBtnOut);
 
     // --- Result block: hidden until hosting -------------------------------
     resultBoxOut = new QWidget(page);
     resultBoxOut->setObjectName("remote.cloud.resultBox");
     auto* rv = new QVBoxLayout(resultBoxOut);
-    rv->setContentsMargins(0, 6, 0, 0);
-    rv->setSpacing(9);
+    rv->setContentsMargins(0, jefe::qt::ui::kGapTight, 0, 0);
+    rv->setSpacing(jefe::qt::ui::kGap);
 
     auto* divider = new QFrame(resultBoxOut);
     divider->setFrameShape(QFrame::HLine);
-    divider->setStyleSheet("color:#3a3a40;");
+    divider->setStyleSheet("color: #3a3a3a;");
     rv->addWidget(divider);
 
     codeOut = new QLineEdit(resultBoxOut);
@@ -320,29 +308,27 @@ QWidget* makeCloudPage(QComboBox*& groupOut, QPushButton*& newGroupOut,
         "Copy the session code to the clipboard", "Copy");
     copyBtnOut->setObjectName("remote.cloud.copyBtn");
     auto* codeRow = new QHBoxLayout();
-    codeRow->setContentsMargins(0, 0, 0, 0);
-    codeRow->setSpacing(6);
+    jefe::qt::ui::applyRowMetrics(codeRow, jefe::qt::ui::kGapTight);
     codeRow->addWidget(codeOut, /*stretch*/ 1);
     codeRow->addWidget(copyBtnOut);
 
-    accountOut = new QLabel("—", resultBoxOut);
+    accountOut = new QLabel("Not signed in", resultBoxOut);
     accountOut->setObjectName("remote.cloud.account");
     accountOut->setTextFormat(Qt::PlainText);
     signOutOut = new QPushButton("Sign out", resultBoxOut);
     signOutOut->setObjectName("remote.cloud.signOutBtn");
+    jefe::qt::ui::useWidgetRect(signOutOut);
     auto* acctRow = new QHBoxLayout();
-    acctRow->setContentsMargins(0, 0, 0, 0);
-    acctRow->setSpacing(6);
+    jefe::qt::ui::applyRowMetrics(acctRow, jefe::qt::ui::kGapTight);
     acctRow->addWidget(accountOut, /*stretch*/ 1);
     acctRow->addWidget(signOutOut);
 
     // NOTE: credits are deliberately NOT here; they live in the status header
     // and appear only while hosting.
     auto* rform = new QFormLayout();
-    rform->setContentsMargins(0, 0, 0, 0);
-    rform->setSpacing(9);
+    tuneForm(rform);
     rform->addRow("Session code", codeRow);
-    rform->addRow("Signed in as", acctRow);
+    rform->addRow("Account", acctRow);
     rv->addLayout(rform);
 
     resultBoxOut->setVisible(false);
@@ -359,15 +345,14 @@ QWidget* makeJoinPage(QLineEdit*& nameOut, QRadioButton*& modeCodeOut,
                       QPushButton*& connectBtnOut) {
     auto* page = new QWidget();
     auto* v = new QVBoxLayout(page);
-    v->setContentsMargins(12, 14, 12, 12);
-    v->setSpacing(9);
+    cardMargins(v);
+    v->setSpacing(jefe::qt::ui::kGap);
 
     nameOut = new QLineEdit(page);
     nameOut->setObjectName("remote.client.name.edit");
     nameOut->setPlaceholderText("Your nickname");
     auto* nameForm = new QFormLayout();
-    nameForm->setContentsMargins(0, 0, 0, 0);
-    nameForm->setSpacing(9);
+    tuneForm(nameForm);
     nameForm->addRow("Nickname", nameOut);
     v->addLayout(nameForm);
 
@@ -377,14 +362,12 @@ QWidget* makeJoinPage(QLineEdit*& nameOut, QRadioButton*& modeCodeOut,
     modeIpOut->setObjectName("remote.join.modeIp");
     modeCodeOut->setChecked(true);
     auto* modeRow = new QHBoxLayout();
-    modeRow->setContentsMargins(0, 0, 0, 0);
-    modeRow->setSpacing(12);
+    jefe::qt::ui::applyRowMetrics(modeRow, jefe::qt::ui::kGapGroup);
     modeRow->addWidget(modeCodeOut);
     modeRow->addWidget(modeIpOut);
     modeRow->addStretch(1);
     auto* modeForm = new QFormLayout();
-    modeForm->setContentsMargins(0, 0, 0, 0);
-    modeForm->setSpacing(9);
+    tuneForm(modeForm);
     modeForm->addRow("Join with", modeRow);
     v->addLayout(modeForm);
 
@@ -392,8 +375,7 @@ QWidget* makeJoinPage(QLineEdit*& nameOut, QRadioButton*& modeCodeOut,
     codeOut->setObjectName("remote.join.code");
     codeOut->setPlaceholderText("JEFE-XXXX");
     auto* codeForm = new QFormLayout();
-    codeForm->setContentsMargins(0, 0, 0, 0);
-    codeForm->setSpacing(9);
+    tuneForm(codeForm);
     codeForm->addRow("Code", codeOut);
     auto* codeWrap = new QWidget(page);
     codeWrap->setLayout(codeForm);
@@ -412,8 +394,7 @@ QWidget* makeJoinPage(QLineEdit*& nameOut, QRadioButton*& modeCodeOut,
     passwordOut->setEchoMode(QLineEdit::Password);
     passwordOut->setPlaceholderText("Optional");
     auto* ipForm = new QFormLayout();
-    ipForm->setContentsMargins(0, 0, 0, 0);
-    ipForm->setSpacing(9);
+    tuneForm(ipForm);
     ipForm->addRow("Server", ipOut);
     ipForm->addRow("Port", portOut);
     ipForm->addRow("Password", passwordOut);
@@ -425,6 +406,7 @@ QWidget* makeJoinPage(QLineEdit*& nameOut, QRadioButton*& modeCodeOut,
     connectBtnOut = new QPushButton("Join", page);
     connectBtnOut->setObjectName("remote.client.connect.button");
     connectBtnOut->setProperty("accent", true);
+    connectBtnOut->setToolTip("Join the session with this code, or at this address");
     v->addWidget(connectBtnOut);
 
     // Exactly one set of fields is visible, so the panel sizes to the mode in
@@ -444,13 +426,18 @@ RemoteDialog_Qt::RemoteDialog_Qt(QWidget* parent) : QWidget(parent) {
     setStyleSheet(kRemoteStyle);
 
     // ---- Status header: colored dot + text -------------------------------
-    statusDot_ = new QLabel(QStringLiteral("●"), this);  // ●
+    // A painted disc like the participant health dots, not a text glyph.
+    statusDot_ = new QLabel(this);
     statusDot_->setObjectName("remote.status.dot");
+    statusDot_->setFixedSize(9, 9);
+    statusDot_->setProperty(jefe::qt::ui::kDensityExemptProperty, true);   // painted, no text
+    setDotColor(statusDot_, kHealthGray);
     statusLabel_ = new QLabel("Not connected", this);
     statusLabel_->setObjectName("remote.status.label");
-    statusLabel_->setProperty("role", "status");
+    statusLabel_->setMinimumHeight(jefe::qt::ui::kControlH);
+    statusLabel_->setWordWrap(true);   // long states wrap in a 300 px dock
     auto* statusRow = new QHBoxLayout();
-    statusRow->setSpacing(8);
+    jefe::qt::ui::applyRowMetrics(statusRow);
     statusRow->addWidget(statusDot_);
     statusRow->addWidget(statusLabel_, /*stretch*/ 1);
 
@@ -476,6 +463,9 @@ RemoteDialog_Qt::RemoteDialog_Qt(QWidget* parent) : QWidget(parent) {
     hostToggle_->setObjectName("remote.toggle.host");
     cloudToggle_->setObjectName("remote.toggle.cloud");
     joinToggle_->setObjectName("remote.toggle.join");
+    hostToggle_->setToolTip("Host a session on this computer; others join with its IP address");
+    cloudToggle_->setToolTip("Host through JefeCheck Cloud; others join with a session code");
+    joinToggle_->setToolTip("Join a session with a code or an IP address");
     hostToggle_->setProperty("segpos", "left");
     cloudToggle_->setProperty("segpos", "mid");
     joinToggle_->setProperty("segpos", "right");
@@ -512,7 +502,7 @@ RemoteDialog_Qt::RemoteDialog_Qt(QWidget* parent) : QWidget(parent) {
     connectPanel_->setObjectName("remote.connect.panel");
     auto* connectLayout = new QVBoxLayout(connectPanel_);
     connectLayout->setContentsMargins(0, 0, 0, 0);
-    connectLayout->setSpacing(0);
+    connectLayout->setSpacing(jefe::qt::ui::kGap);
     connectLayout->addLayout(segRow);
     connectLayout->addWidget(hostForm_);
     connectLayout->addWidget(cloudForm_);
@@ -533,6 +523,7 @@ RemoteDialog_Qt::RemoteDialog_Qt(QWidget* parent) : QWidget(parent) {
 
     // ---- Session section (shown when connected) --------------------------
     participantsHeader_ = sectionLabel("Participants", this);
+    participantsHeader_->setWordWrap(true);   // "Participants (n) · m waiting" wraps beside End Session
     participantsList_ = new QListWidget(this);
     participantsList_->setObjectName("remote.participants");
     participantsList_->setMaximumHeight(96);
@@ -550,8 +541,15 @@ RemoteDialog_Qt::RemoteDialog_Qt(QWidget* parent) : QWidget(parent) {
     chatContent_->setProperty("chatsurface", true);
     chatContent_->setAttribute(Qt::WA_StyledBackground, true);  // paint QSS bg
     chatLayout_ = new QVBoxLayout(chatContent_);
-    chatLayout_->setContentsMargins(6, 6, 6, 6);
-    chatLayout_->setSpacing(6);
+    chatLayout_->setContentsMargins(jefe::qt::ui::kGap, jefe::qt::ui::kGap,
+                                    jefe::qt::ui::kGap, jefe::qt::ui::kGap);
+    chatLayout_->setSpacing(jefe::qt::ui::kGap);
+    // Empty state: says how to send the first message; hidden once there is one.
+    chatEmpty_ = new QLabel("No messages yet. Type below, or press Return in the viewer.", chatContent_);
+    chatEmpty_->setObjectName("chat_system");
+    chatEmpty_->setAlignment(Qt::AlignHCenter);
+    chatEmpty_->setWordWrap(true);
+    chatLayout_->addWidget(chatEmpty_);
     chatLayout_->addStretch(1);   // keeps bubbles packed to the top
     chatScroll_->setWidget(chatContent_);
     chatLogBox_ = nullptr;   // chat log is now always visible in the session view
@@ -567,8 +565,7 @@ RemoteDialog_Qt::RemoteDialog_Qt(QWidget* parent) : QWidget(parent) {
     sendBtn->setObjectName("remote.chat.send");
     sendBtn->setProperty("accent", true);
     auto* chatInputRow = new QHBoxLayout();
-    chatInputRow->setContentsMargins(0, 0, 0, 0);
-    chatInputRow->setSpacing(6);
+    jefe::qt::ui::applyRowMetrics(chatInputRow, jefe::qt::ui::kGapTight);
     chatInputRow->addWidget(chatInput_, /*stretch*/ 1);
     chatInputRow->addWidget(sendBtn);
 
@@ -577,14 +574,15 @@ RemoteDialog_Qt::RemoteDialog_Qt(QWidget* parent) : QWidget(parent) {
     disconnectBtn_ = new QPushButton("Leave", this);
     disconnectBtn_->setObjectName("remote.disconnect.button");
     disconnectBtn_->setProperty("danger", true);
+    jefe::qt::ui::useWidgetRect(disconnectBtn_);
     auto* sessionHeader = new QHBoxLayout();
-    sessionHeader->setContentsMargins(0, 0, 0, 0);
+    jefe::qt::ui::applyRowMetrics(sessionHeader);
     sessionHeader->addWidget(participantsHeader_, /*stretch*/ 1);
     sessionHeader->addWidget(disconnectBtn_);
 
     errorLabel_ = new QLabel(QString(), this);
     errorLabel_->setObjectName("remote.error");
-    errorLabel_->setStyleSheet("color:#e0836c;");
+    errorLabel_->setStyleSheet("color: #e0836c;");   // 5.9:1 on the panel
     errorLabel_->setWordWrap(true);
 
     // Cloud-host code banner: keeps the assigned session code visible (with a
@@ -600,8 +598,9 @@ RemoteDialog_Qt::RemoteDialog_Qt(QWidget* parent) : QWidget(parent) {
         "Copy the session code to the clipboard", "Copy");
     bannerCopyBtn->setObjectName("remote.cloud.codeBanner.copyBtn");
     auto* bannerLay = new QHBoxLayout(cloudCodeBanner_);
-    bannerLay->setContentsMargins(10, 6, 8, 6);
-    bannerLay->setSpacing(6);
+    bannerLay->setContentsMargins(jefe::qt::ui::kGap, jefe::qt::ui::kGapTight,
+                                  jefe::qt::ui::kGapTight, jefe::qt::ui::kGapTight);
+    bannerLay->setSpacing(jefe::qt::ui::kGapTight);
     bannerLay->addWidget(cloudCodeBannerLabel_, /*stretch*/ 1);
     bannerLay->addWidget(bannerCopyBtn);
     cloudCodeBanner_->setVisible(false);
@@ -611,7 +610,7 @@ RemoteDialog_Qt::RemoteDialog_Qt(QWidget* parent) : QWidget(parent) {
     sessionBox_ = new QWidget(this);
     auto* sessionLayout = new QVBoxLayout(sessionBox_);
     sessionLayout->setContentsMargins(0, 0, 0, 0);
-    sessionLayout->setSpacing(6);
+    sessionLayout->setSpacing(jefe::qt::ui::kGap);
     sessionLayout->addLayout(sessionHeader);
     sessionLayout->addWidget(cloudCodeBanner_);
     sessionLayout->addWidget(participantsList_);
@@ -662,22 +661,23 @@ RemoteDialog_Qt::RemoteDialog_Qt(QWidget* parent) : QWidget(parent) {
         "#remote\\.knock\\.panel {"
         "  background-color: #241f1a;"
         "  border: 1px solid #4a3a28;"
-        "  border-radius: 6px;"
+        "  border-radius: 4px;"
         "}");
     {
         auto* kl = new QVBoxLayout(knockPanel_);
-        kl->setContentsMargins(16, 14, 16, 14);
-        kl->setSpacing(8);
+        cardMargins(kl);
+        kl->setSpacing(jefe::qt::ui::kGap);
 
+        // Weight carries the title; the dock keeps one 13 px text size.
         auto* title = new QLabel(QStringLiteral("Waiting to be let in"), knockPanel_);
         title->setObjectName("remote.knock.title");
-        title->setStyleSheet("font-size: 15px; font-weight: 600;");
+        title->setStyleSheet("font-weight: 600;");
         kl->addWidget(title);
 
         knockDetail_ = new QLabel(knockPanel_);
         knockDetail_->setObjectName("remote.knock.detail");
         knockDetail_->setWordWrap(true);
-        knockDetail_->setStyleSheet("color: #a0a0a8;");
+        knockDetail_->setStyleSheet("color: #a0a0a0;");
         kl->addWidget(knockDetail_);
 
         knockBar_ = new QProgressBar(knockPanel_);
@@ -696,6 +696,7 @@ RemoteDialog_Qt::RemoteDialog_Qt(QWidget* parent) : QWidget(parent) {
         krow->addStretch(1);
         knockCancelBtn_ = new QPushButton(QStringLiteral("Cancel"), knockPanel_);
         knockCancelBtn_->setObjectName("remote.knock.cancel");
+        knockCancelBtn_->setToolTip("Stop waiting and leave the queue");
         krow->addWidget(knockCancelBtn_);
         kl->addLayout(krow);
     }
@@ -706,13 +707,17 @@ RemoteDialog_Qt::RemoteDialog_Qt(QWidget* parent) : QWidget(parent) {
 
     // ---- Assemble --------------------------------------------------------
     auto* outer = new QVBoxLayout(this);
-    outer->setContentsMargins(14, 14, 14, 14);
-    outer->setSpacing(12);
+    jefe::qt::ui::applyGroupMetrics(outer);
     outer->addLayout(statusRow);
     outer->addWidget(connectPanel_);
     outer->addWidget(knockPanel_);
     outer->addWidget(errorLabel_);
-    outer->addWidget(sessionSplitter, /*stretch*/ 1);   // fills remaining space
+    // Offline, the spacer takes the slack so the collapsed connection log sits
+    // at the bottom of the dock instead of floating mid-panel; in a session the
+    // splitter (chat + log) takes it. refreshConnectionState swaps the stretch.
+    outer->addStretch(1);
+    outer->addWidget(sessionSplitter, /*stretch*/ 0);
+    outerLayout_ = outer;
 
     connect(startServerBtn_, &QPushButton::clicked,
             this, &RemoteDialog_Qt::onStartServerClicked);
@@ -750,7 +755,7 @@ RemoteDialog_Qt::RemoteDialog_Qt(QWidget* parent) : QWidget(parent) {
     cloudSignOutBtn_->setEnabled(false);
     connect(cloudSignOutBtn_, &QPushButton::clicked, this, [this]() {
         if (authSession_ != nullptr) authSession_->signOut();
-        cloudAccountLabel_->setText(QStringLiteral("—"));
+        cloudAccountLabel_->setText(QStringLiteral("Not signed in"));
         cloudSignOutBtn_->setEnabled(false);
     });
 
@@ -881,7 +886,7 @@ jefe::auth::AuthSession* RemoteDialog_Qt::authSession() {
                 hostRetryPending_ = false;
                 cloudHostBtn_->setEnabled(true);
                 cloudHostBtn_->setText("Host on JefeCheck Cloud");
-                errorLabel_->setText("Sign-in failed — " + reason);
+                errorLabel_->setText("Sign-in failed: " + reason);
                 statusLabel_->setText("Not connected");
                 shownStatusText_.clear();
             });
@@ -894,7 +899,7 @@ jefe::auth::AuthSession* RemoteDialog_Qt::authSession() {
 void RemoteDialog_Qt::refreshAccountRow() {
     if (authSession_ == nullptr) return;
     const QString email = authSession_->email();
-    cloudAccountLabel_->setText(email.isEmpty() ? QStringLiteral("—") : email);
+    cloudAccountLabel_->setText(email.isEmpty() ? QStringLiteral("Not signed in") : email);
     cloudSignOutBtn_->setEnabled(!email.isEmpty());
 
     const long long secs = authSession_->creditBalanceSeconds();
@@ -908,7 +913,7 @@ void RemoteDialog_Qt::onCreateCloudClicked() {
     const QString url = coordinatorUrlSetting().trimmed();
     if (url.isEmpty()) {
         errorLabel_->setText(
-            "No coordinator configured — set one in Preferences → Remote.");
+            "No coordinator set. Add its URL in Preferences → Remote → Coordinator.");
         return;
     }
 
@@ -991,7 +996,7 @@ void RemoteDialog_Qt::onJoinCloudClicked() {
     const QString code = joinCodeEdit_->text().trimmed();
     if (url.isEmpty()) {
         errorLabel_->setText(
-            "No coordinator configured — set one in Preferences → Remote.");
+            "No coordinator set. Add its URL in Preferences → Remote → Coordinator.");
         return;
     }
     if (code.isEmpty()) {
@@ -1103,11 +1108,11 @@ void RemoteDialog_Qt::refreshConnectionState() {
     if (statusText != shownStatusText_) {
         shownStatusText_ = statusText;
         statusLabel_->setText(statusText);
-        QString dotColor = "#6a6a70";                       // offline
-        if (st.inSession)                    dotColor = "#5bb07a";  // green
+        QString dotColor = kHealthGray;                       // offline
+        if (st.inSession)                    dotColor = kHealthGood;
         else if (st.phase == Phase::Connecting ||
-                 st.phase == Phase::Knocking)   dotColor = "#d6a15b"; // amber
-        statusDot_->setStyleSheet("color:" + dotColor + "; font-size: 13px;");
+                 st.phase == Phase::Knocking)   dotColor = kHealthWarn;
+        setDotColor(statusDot_, dotColor);
     }
 
     // Contextual sections: forms when there is no session, the session view when
@@ -1116,6 +1121,13 @@ void RemoteDialog_Qt::refreshConnectionState() {
     connectPanel_->setVisible(!st.inSession && !knocking);
     if (knockPanel_ != nullptr) knockPanel_->setVisible(knocking);
     sessionBox_->setVisible(st.inSession);
+    // Slack goes to the chat in a session, to the spacer above the log otherwise.
+    if (outerLayout_ != nullptr && sessionStretchShown_ != int(st.inSession)) {
+        sessionStretchShown_ = int(st.inSession);
+        const int split = outerLayout_->count() - 1;
+        outerLayout_->setStretch(split - 1, st.inSession ? 0 : 1);
+        outerLayout_->setStretch(split, st.inSession ? 1 : 0);
+    }
 
     if (knocking) {
         // Stamp the start once per knock, not once per tick.
@@ -1305,9 +1317,10 @@ void RemoteDialog_Qt::refreshConnectionState() {
         if (total < shownChatLines_) {   // log reset (reconnect): rebuild
             QLayoutItem* it;
             while ((it = chatLayout_->takeAt(0)) != nullptr) {
-                if (it->widget()) it->widget()->deleteLater();
+                if (it->widget() && it->widget() != chatEmpty_) it->widget()->deleteLater();
                 delete it;
             }
+            chatLayout_->addWidget(chatEmpty_);
             chatLayout_->addStretch(1);
             shownChatLines_ = 0;
         }
@@ -1317,6 +1330,7 @@ void RemoteDialog_Qt::refreshConnectionState() {
         for (int i = shownChatLines_; i < total; ++i)
             appendChatBubble(entries[i]);
         shownChatLines_ = total;
+        if (chatEmpty_->isHidden() != (total > 0)) chatEmpty_->setVisible(total == 0);
         // Only when new bubbles arrived AND the user was at the bottom;
         // refreshConnectionState() runs at ~60Hz, so don't post every tick.
         if (appended > 0 && atBottom) {
@@ -1375,8 +1389,9 @@ void RemoteDialog_Qt::appendChatBubble(const jefe::qt::ChatEntry& e) {
     bubble->setProperty("self", e.isSelf);
     bubble->setMaximumWidth(320);
     auto* bLay = new QVBoxLayout(bubble);
-    bLay->setContentsMargins(9, 5, 9, 6);
-    bLay->setSpacing(1);
+    bLay->setContentsMargins(jefe::qt::ui::kGap, jefe::qt::ui::kGapTight,
+                             jefe::qt::ui::kGap, jefe::qt::ui::kGapTight);
+    bLay->setSpacing(2);
 
     const QString name = e.isSelf ? QStringLiteral("You")
                                   : QString::fromStdString(e.sender);
@@ -1405,13 +1420,14 @@ QWidget* RemoteDialog_Qt::buildParticipantHealthRow(const QString& name) {
     auto* row = new QWidget();
     row->setObjectName("remote.health.participantRow");
     auto* lay = new QHBoxLayout(row);
-    lay->setContentsMargins(4, 2, 4, 2);
-    lay->setSpacing(6);
+    lay->setContentsMargins(jefe::qt::ui::kGapTight, 2, jefe::qt::ui::kGapTight, 2);
+    lay->setSpacing(jefe::qt::ui::kGap);
 
     auto* dot = new QLabel(row);
     dot->setObjectName("remote.health.dot");
     dot->setFixedSize(9, 9);
-    dot->setStyleSheet(QString("border-radius:4px; background:%1;").arg(kHealthGray));
+    dot->setProperty(jefe::qt::ui::kDensityExemptProperty, true);   // painted, no text
+    setDotColor(dot, kHealthGray);
 
     auto* nameLbl = new QLabel(name, row);
     nameLbl->setObjectName("remote.health.name");
@@ -1445,38 +1461,63 @@ QWidget* RemoteDialog_Qt::buildPendingJoinerRow(
     auto* row = new QWidget();
     row->setObjectName("remote.pending.row");
     auto* lay = new QHBoxLayout(row);
-    lay->setContentsMargins(4, 2, 4, 2);
-    lay->setSpacing(6);
+    lay->setContentsMargins(jefe::qt::ui::kGapTight, 2, jefe::qt::ui::kGapTight, 2);
+    lay->setSpacing(jefe::qt::ui::kGapTight);
 
     auto* dot = new QLabel(row);
     dot->setObjectName("remote.pending.dot");
     dot->setFixedSize(9, 9);
-    dot->setStyleSheet("border-radius:4px; background:#e0a33e;");  // amber: waiting
+    dot->setProperty(jefe::qt::ui::kDensityExemptProperty, true);   // painted, no text
+    setDotColor(dot, kHealthWarn);   // amber: waiting
 
     auto* nameLbl = new QLabel(row);
     nameLbl->setObjectName("remote.pending.name");
     // PLAIN TEXT, always: displayName is a string a stranger chose.
     nameLbl->setTextFormat(Qt::PlainText);
-    nameLbl->setText(p.displayName.empty() ? QStringLiteral("(no name)")
-                                           : QString::fromStdString(p.displayName));
+    const QString shownName = p.displayName.empty() ? QStringLiteral("No name")
+                                                    : QString::fromStdString(p.displayName);
 
     // The email is the only trustworthy part of a knock; an unverified joiner
     // can type any name, so the rest is marked "(not signed in)".
     auto* whoLbl = new QLabel(row);
     whoLbl->setObjectName("remote.pending.identity");
     whoLbl->setTextFormat(Qt::PlainText);
+    // The words carry it (an email, or "Not signed in"); the colour only repeats it.
+    QString who = QStringLiteral("Not signed in");
     if (p.verified && !p.email.empty()) {
-        whoLbl->setText(QString::fromStdString(p.email) + QStringLiteral(" ✓"));
-        whoLbl->setStyleSheet("color:#7fb069;");
+        const QString email = QString::fromStdString(p.email);
+        who = email;
+        whoLbl->setToolTip("Signed in as " + email);
+        whoLbl->setStyleSheet(QString("color: %1;").arg(kHealthGood));
     } else {
-        whoLbl->setText(QStringLiteral("(not signed in)"));
-        whoLbl->setStyleSheet("color:#8a8a90;");
+        whoLbl->setToolTip("This name was typed by the person asking to join");
+        whoLbl->setStyleSheet("color: #a0a0a0;");
     }
 
     auto* admit = new QPushButton(QStringLiteral("Admit"), row);
     admit->setObjectName("remote.pending." + joinerId + ".admit");
     admit->setProperty("accent", true);
+    jefe::qt::ui::useWidgetRect(admit);
     auto* deny = new QPushButton(QStringLiteral("Deny"), row);
+    jefe::qt::ui::useWidgetRect(deny);
+
+    // Name over identity, both elided to what the list leaves beside the
+    // buttons, so a long name or email never widens the dock.
+    const int textW = std::max(60, participantsList_->viewport()->width() - 2 * jefe::qt::ui::kGapTight -
+                                       9 - 3 * jefe::qt::ui::kGapTight - admit->sizeHint().width() -
+                                       deny->sizeHint().width() - 4);
+    nameLbl->setText(nameLbl->fontMetrics().elidedText(shownName, Qt::ElideRight, textW));
+    if (nameLbl->text() != shownName) nameLbl->setToolTip(shownName);
+    whoLbl->setText(whoLbl->fontMetrics().elidedText(who, Qt::ElideMiddle, textW));
+    for (QLabel* l : {nameLbl, whoLbl}) {
+        l->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        l->setProperty(jefe::qt::ui::kDensityElidedProperty, true);
+    }
+    auto* textCol = new QVBoxLayout();
+    textCol->setContentsMargins(0, 0, 0, 0);
+    textCol->setSpacing(0);
+    textCol->addWidget(nameLbl);
+    textCol->addWidget(whoLbl);
     deny->setObjectName("remote.pending." + joinerId + ".deny");
 
     const std::string id = p.joinerId;
@@ -1492,8 +1533,7 @@ QWidget* RemoteDialog_Qt::buildPendingJoinerRow(
     connect(deny,  &QPushButton::clicked, this, [decide]{ decide(false); });
 
     lay->addWidget(dot);
-    lay->addWidget(nameLbl);
-    lay->addWidget(whoLbl, /*stretch*/ 1);
+    lay->addLayout(textCol, /*stretch*/ 1);
     lay->addWidget(admit);
     lay->addWidget(deny);
     return row;
@@ -1511,7 +1551,7 @@ void RemoteDialog_Qt::updateParticipantHealthRow(QWidget* row, bool hasStats,
     if (!dot || !rttLbl || !kbpsLbl || !pathLbl) return;
 
     if (!hasStats) {
-        dot->setStyleSheet(QString("border-radius:4px; background:%1;").arg(kHealthGray));
+        setDotColor(dot, kHealthGray);
         rttLbl->clear();
         kbpsLbl->clear();
         pathLbl->clear();
@@ -1523,19 +1563,19 @@ void RemoteDialog_Qt::updateParticipantHealthRow(QWidget* row, bool hasStats,
     const bool isDirect = (path == "direct");
     const bool isRelay  = (path == "relay" || path == "relay (TURN)");
     const QString dotColor = isDirect ? kHealthGood : isRelay ? kHealthWarn : kHealthGray;
-    dot->setStyleSheet(QString("border-radius:4px; background:%1;").arg(dotColor));
+    setDotColor(dot, dotColor);
 
     if (!isDirect && !isRelay) {
         // "n/a" (RakNet) or an unresolved path: no WebRTC stats to show.
         rttLbl->clear();
         kbpsLbl->clear();
         pathLbl->setText(connected ? "connected" : "—");
-        pathLbl->setStyleSheet(QString("color:%1;").arg(kHealthGray));
+        pathLbl->setStyleSheet("color: #a0a0a0;");
         return;
     }
 
     // RTT color (§3): green <100ms, amber >=100ms, gray if unknown (<0).
-    QString rttColor = kHealthGray;
+    QString rttColor = QStringLiteral("#a0a0a0");
     if (rttMs >= 0) rttColor = (rttMs < 100) ? kHealthGood : kHealthWarn;
     rttLbl->setText(rttMs >= 0 ? QString("%1ms").arg(rttMs) : QStringLiteral("—"));
     rttLbl->setStyleSheet(QString("color:%1;").arg(rttColor));
@@ -1697,6 +1737,14 @@ void RemoteDialog_Qt::applyUiPreview() {
     cloudForm_->setVisible(true);
     joinForm_->setVisible(false);
 
+    // Sample values only: block the write-through so the preview never saves
+    // them into a session group in the user's settings.
+    const QSignalBlocker pb1(cloudGroupCombo_);
+    const QSignalBlocker pb2(cloudKnockCheck_);
+    const QSignalBlocker pb3(cloudTimeoutSpin_);
+    const QSignalBlocker pb4(cloudMaxPeersSpin_);
+    const QSignalBlocker pb5(cloudHostNameEdit_);
+
     // Two groups, so the "parent" relationship is visible rather than implied
     // by a single-item combo.
     if (cloudGroupCombo_->findText("Client review") < 0)
@@ -1722,5 +1770,5 @@ void RemoteDialog_Qt::applyUiPreview() {
     // Show the session view so the participants list is visible at all.
     if (sessionBox_) sessionBox_->setVisible(true);
     if (connectPanel_) connectPanel_->setVisible(true);
-    statusDot_->setStyleSheet("color:#7fb069;");
+    setDotColor(statusDot_, kHealthGood);
 }
