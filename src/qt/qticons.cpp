@@ -456,5 +456,26 @@ QIcon power() {
     return icon;
 }
 
+QIcon resetDot(bool modified) {
+    // The FX slider row's reset button. One state per icon (the button is not checkable):
+    // a grey ring while the value is at its default, a filled accent dot once it differs.
+    const auto paint = [modified](QPainter& p, qreal s, const QColor& c) {
+        const QPointF ctr(s * 0.5, s * 0.5);
+        if (modified) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(c);
+            p.drawEllipse(ctr, s * 0.19, s * 0.19);
+        } else {
+            p.setPen(stroke(c, 1.3));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(ctr, s * 0.16, s * 0.16);
+        }
+    };
+    QIcon icon;
+    icon.addPixmap(render(paint, kIconPx, modified ? QColor(0xD4, 0x77, 0x1E) : QColor(0x9A, 0x9A, 0x9A)),
+                   QIcon::Normal, QIcon::Off);
+    return icon;
+}
+
 } // namespace qticons
 } // namespace jefe
