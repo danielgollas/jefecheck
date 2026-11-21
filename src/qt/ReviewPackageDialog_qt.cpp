@@ -14,9 +14,15 @@
 
 #include <cmath>
 
+#include "UiMetrics_qt.h"
 #include "qticons.h"
 
 namespace {
+// Muted secondary text (6.5:1 on the dialog) and the error red the Load
+// Sequence Manager and Remote dock use (#e0836c, 5.9:1).
+constexpr const char* kMutedStyle = "color: #a0a0a0;";
+constexpr const char* kErrorStyle = "color: #e0836c;";
+
 /** @a path with ".jcreview" appended unless it already ends in it (any case). */
 QString withPackageSuffix(const QString& path) {
     return QFileInfo(path).suffix().compare(QLatin1String("jcreview"), Qt::CaseInsensitive) == 0
@@ -33,9 +39,14 @@ ReviewPackageDialog_Qt::ReviewPackageDialog_Qt(Gather gather, qint64 mediaBytes,
     pathEdit_ = new QLineEdit(this);
     pathEdit_->setObjectName("dialog.package.path.edit");
     pathEdit_->setPlaceholderText(tr("Package file (.jcreview)"));
+    pathEdit_->setAccessibleName(tr("Package file"));
+    pathEdit_->setMinimumWidth(320);
     browseButton_ = new QPushButton(jefe::qticons::folder(), tr("Browse…"), this);
     browseButton_->setObjectName("dialog.package.browse.button");
+    browseButton_->setToolTip(tr("Choose where to save the package"));
+    jefe::qt::ui::useWidgetRect(browseButton_);
     auto* pathRow = new QHBoxLayout;
+    jefe::qt::ui::applyRowMetrics(pathRow, jefe::qt::ui::kGapTight);
     pathRow->addWidget(pathEdit_, 1);
     pathRow->addWidget(browseButton_);
 
@@ -43,10 +54,16 @@ ReviewPackageDialog_Qt::ReviewPackageDialog_Qt(Gather gather, qint64 mediaBytes,
     includeMediaCheck_->setObjectName("dialog.package.includemedia.check");
     includeMediaCheck_->setChecked(true);
     includeMediaCheck_->setToolTip(tr("Copy the footage into the package so it opens anywhere. "
-                                      "Untick for shared storage: the package then finds the media by its fingerprint."));
+                                      "Untick when everyone reads the footage from shared storage: the package then "
+                                      "looks for it at its original path, then by file name under "
+                                      "Preferences > Search Paths."));
+    jefe::qt::ui::useWidgetRect(includeMediaCheck_);
     sizeLabel_ = new QLabel(this);
     sizeLabel_->setObjectName("dialog.package.size.label");
+    sizeLabel_->setStyleSheet(kMutedStyle);
+    sizeLabel_->setMinimumHeight(jefe::qt::ui::kControlH);
     auto* mediaRow = new QHBoxLayout;
+    jefe::qt::ui::applyRowMetrics(mediaRow);
     mediaRow->addWidget(includeMediaCheck_);
     mediaRow->addWidget(sizeLabel_, 1);
 
@@ -54,27 +71,39 @@ ReviewPackageDialog_Qt::ReviewPackageDialog_Qt(Gather gather, qint64 mediaBytes,
     progress_->setObjectName("dialog.package.progress");
     progress_->setRange(0, 100);
     progress_->setValue(0);
+    progress_->setTextVisible(false);   // no "0%" before anything runs
     statusLabel_ = new QLabel(this);
     statusLabel_->setObjectName("dialog.package.status.label");
     statusLabel_->setWordWrap(true);
+    statusLabel_->setStyleSheet(kMutedStyle);
+    statusLabel_->setText(tr("Bundles the session, its notes and custom LUTs into one file."));
 
     exportButton_ = new QPushButton(tr("Export"), this);
     exportButton_->setObjectName("dialog.package.export.button");
     exportButton_->setDefault(true);
     cancelButton_ = new QPushButton(tr("Cancel"), this);
     cancelButton_->setObjectName("dialog.package.cancel.button");
+    jefe::qt::ui::useWidgetRect(exportButton_);
+    jefe::qt::ui::useWidgetRect(cancelButton_);
     auto* buttons = new QHBoxLayout;
+    jefe::qt::ui::applyRowMetrics(buttons);
     buttons->addStretch(1);
     buttons->addWidget(cancelButton_);
     buttons->addWidget(exportButton_);
 
     auto* form = new QFormLayout;
-    form->addRow(tr("File:"), pathRow);
-    form->addRow(tr("Media:"), mediaRow);
+    form->setContentsMargins(0, 0, 0, 0);
+    form->setHorizontalSpacing(jefe::qt::ui::kGap);
+    form->setVerticalSpacing(jefe::qt::ui::kGap);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->addRow(tr("Save to"), pathRow);
+    form->addRow(QString(), mediaRow);   // the check box names itself
     auto* layout = new QVBoxLayout(this);
+    jefe::qt::ui::applyGroupMetrics(layout);
     layout->addLayout(form);
     layout->addWidget(progress_);
     layout->addWidget(statusLabel_);
+    layout->addSpacing(jefe::qt::ui::kGapGroup - jefe::qt::ui::kGap);
     layout->addLayout(buttons);
 
     connect(browseButton_, &QPushButton::clicked, this, [this]() {
@@ -127,7 +156,7 @@ void ReviewPackageDialog_Qt::startExport() {
     if (running_) return;
     QString out = pathEdit_->text().trimmed();
     if (out.isEmpty()) {
-        finishWith(false, tr("Choose where to write the package"));
+        finishWith(false, tr("Choose where to save the package: type a path or use Browse."));
         return;
     }
     // Always a .jcreview: a path naming some other file (out.txt) must not
@@ -148,7 +177,9 @@ void ReviewPackageDialog_Qt::startExport() {
     outPath_ = out;
     running_ = true;
     cancelButton_->setText(tr("Cancel"));
+    progress_->setTextVisible(true);
     progress_->setValue(0);
+    statusLabel_->setStyleSheet(kMutedStyle);
     statusLabel_->setText(tr("Writing %1…").arg(QFileInfo(out).fileName()));
     setInputsEnabled(false);
     QTimer::singleShot(0, this, [this]() { stepOnce(); });
@@ -176,7 +207,7 @@ void ReviewPackageDialog_Qt::cancelExport() {
     if (!running_) return;
     exporter_.cancel();
     running_ = false;
-    finishWith(false, tr("Export cancelled"));
+    finishWith(false, tr("Export cancelled. Nothing was written."), /*error=*/false);
 }
 
 void ReviewPackageDialog_Qt::reject() {
@@ -184,8 +215,10 @@ void ReviewPackageDialog_Qt::reject() {
     QDialog::reject();
 }
 
-void ReviewPackageDialog_Qt::finishWith(bool ok, const QString& message) {
+void ReviewPackageDialog_Qt::finishWith(bool ok, const QString& message, bool error) {
     lastMessage_ = message;
+    // A failure reads in the error red; success and a cancel stay neutral.
+    statusLabel_->setStyleSheet(error ? kErrorStyle : (ok ? QString() : kMutedStyle));
     statusLabel_->setText(message);
     setInputsEnabled(true);
     if (ok) {
@@ -203,6 +236,6 @@ void ReviewPackageDialog_Qt::setInputsEnabled(bool enabled) {
 
 void ReviewPackageDialog_Qt::updateSizeLabel() {
     sizeLabel_->setText(includeMediaCheck_->isChecked()
-                            ? tr("adds %1 of media").arg(formatBytes(mediaBytes_))
-                            : tr("media is referenced, not copied"));
+                            ? tr("Adds %1").arg(formatBytes(mediaBytes_))
+                            : tr("The media stays where it is"));
 }

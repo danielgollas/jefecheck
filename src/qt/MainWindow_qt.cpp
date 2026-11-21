@@ -5220,6 +5220,13 @@ int MainWindow_Qt::runHeadlessUiDensityTest(const QString& outDir) {
         checkDialog("dlg.about", about);
         delete about;
     }
+    {
+        // Export Review Package, idle (no export runs; the gather callback is never called).
+        ReviewPackageDialog_Qt dlg(
+            [](const QString&, bool, jefe::qt::package::ExportInput&, QString*) { return false; },
+            qint64(4) * 1024 * 1024 * 1024, this);
+        checkDialog("dlg.package", &dlg);
+    }
 
     if (failures == 0) printf("UI-DENSITY RESULT PASS\n");
     else printf("UI-DENSITY RESULT FAIL %d\n", failures);
