@@ -708,6 +708,10 @@ RemoteDialog_Qt::RemoteDialog_Qt(QWidget* parent) : QWidget(parent) {
     // ---- Assemble --------------------------------------------------------
     auto* outer = new QVBoxLayout(this);
     jefe::qt::ui::applyGroupMetrics(outer);
+    // A wide (bottom or floating) dock keeps the forms at a readable width,
+    // left-aligned, instead of stretching 300 px fields across the window.
+    connectPanel_->setMaximumWidth(480);
+    knockPanel_->setMaximumWidth(480);
     outer->addLayout(statusRow);
     outer->addWidget(connectPanel_);
     outer->addWidget(knockPanel_);
