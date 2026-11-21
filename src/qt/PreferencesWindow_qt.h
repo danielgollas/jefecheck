@@ -19,6 +19,7 @@
 #include <QDialog>
 
 #include <memory>
+#include <vector>
 
 // Forward-declared only — gfcStructures.h pulls glad/glad.h, which cannot
 // share a translation unit with QOpenGLWidget on macOS (see
@@ -32,6 +33,7 @@ class QComboBox;
 class QDoubleSpinBox;
 class QListWidget;
 class QPushButton;
+class QScrollArea;
 class QSpinBox;
 class QStackedWidget;
 class QTimer;
@@ -65,6 +67,7 @@ private:
 
     QListWidget* sidebar_ = nullptr;
     QStackedWidget* pages_ = nullptr;
+    std::vector<QScrollArea*> pageScrolls_;  // one per page, in sidebar order (addPage)
     QTimer* liveTimer_ = nullptr;  // drives viewportRepaintRequested() while open
 
     // Text page widgets — kept as members so writeTextPrefs() (called on

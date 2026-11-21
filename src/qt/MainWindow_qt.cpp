@@ -139,7 +139,11 @@ MainWindow_Qt::MainWindow_Qt(QWidget* parent) : QMainWindow(parent) {
     renderBridge_ = std::make_unique<jefe::qt::RenderBridge_Qt>();
     viewport_->setListener(renderBridge_.get());
 
-    statusBar()->showMessage("Drop an image onto the viewport to load it.");
+    // First-run hint: the two ways in, with the platform's own shortcut text (Cmd on macOS).
+    statusBar()->showMessage(
+        tr("Drop images onto the viewport, or press %1 to load a file and %2 for the Load Sequence Manager.")
+            .arg(QKeySequence(Qt::CTRL | Qt::Key_O).toString(QKeySequence::NativeText),
+                 QKeySequence(Qt::CTRL | Qt::Key_L).toString(QKeySequence::NativeText)));
 
     // Apply persisted engine load defaults (texture bit depth, OIIO decode filter) at startup;
     // glad-free (developer_notes.md §1).
@@ -467,6 +471,7 @@ void MainWindow_Qt::buildMenuBar() {
     openSessAction->setObjectName("menu.file.opensession");
     recentMenu_ = fileMenu->addMenu(tr("Recent Sessions"));
     recentMenu_->setObjectName("menu.file.recent");
+    recentMenu_->setToolTipsVisible(true);   // each item's tooltip is its full path
 
     // Playlist open + recent list, parallel to the Session pair above.
     fileMenu->addSeparator();
@@ -474,6 +479,7 @@ void MainWindow_Qt::buildMenuBar() {
         ->setObjectName("menu.file.openplaylist");
     recentPlaylistMenu_ = fileMenu->addMenu(tr("Recent Playlists"));
     recentPlaylistMenu_->setObjectName("menu.file.recentplaylists");
+    recentPlaylistMenu_->setToolTipsVisible(true);
 
     // Attach the active frame's notes to a copy of its EXR.
     fileMenu->addSeparator();
@@ -1230,7 +1236,7 @@ void MainWindow_Qt::rebuildRecentSessionsMenu() {
         a->setToolTip(p);
         connect(a, &QAction::triggered, this, [this, p]() { openSessionPath(p); });
     }
-    if (!any) recentMenu_->addAction(tr("(none)"))->setEnabled(false);
+    if (!any) recentMenu_->addAction(tr("No Recent Sessions"))->setEnabled(false);
 }
 
 void MainWindow_Qt::rebuildRecentPlaylistsMenu() {
@@ -1246,7 +1252,7 @@ void MainWindow_Qt::rebuildRecentPlaylistsMenu() {
         a->setToolTip(p);
         connect(a, &QAction::triggered, this, [this, p]() { openPlaylistPath(p); });
     }
-    if (!any) recentPlaylistMenu_->addAction(tr("(none)"))->setEnabled(false);
+    if (!any) recentPlaylistMenu_->addAction(tr("No Recent Playlists"))->setEnabled(false);
 }
 
 void MainWindow_Qt::openPlaylistPath(const QString& path) {
@@ -4853,19 +4859,22 @@ QMessageBox* MainWindow_Qt::makeAboutBox() {
     box->setObjectName("dialog.about");
     box->setTextFormat(Qt::RichText);
     box->setIconPixmap(windowIcon().pixmap(64, 64));
-    box->setText(tr("<h3>JefeCheck %1</h3>"
-                   "<p>Professional video frame review and color correction.</p>"
-                   "<p>By Daniel Gollas &lt;gollas@jefecorp.com&gt;<br>"
-                   "Originally written 2006-2014, modernized 2026 for "
-                   "open-source release under GPL v2.</p>"
-                   "<p><a href='https://github.com/danielgollas/jefecheck'>"
-                   "github.com/danielgollas/jefecheck</a></p>"
-                   "<p style='font-size:small;color:gray'>Built %2 %3</p>")
-                // Hardcoded copy of JEFE_VERSION (gfcStructures.h pulls glad, which can't share a TU with QtGui on macOS);
-                // keep in sync with that define and CMakeLists.txt's project() VERSION.
-                .arg(QStringLiteral("1.7.0"))
-                .arg(QStringLiteral(__DATE__))
-                .arg(QStringLiteral(__TIME__)));
+    // Only the name and version go in the main text: macOS sets a message box's main
+    // text in bold, which made the whole paragraph bold. The rest is the regular-weight
+    // informative text.
+    // Hardcoded copy of JEFE_VERSION (gfcStructures.h pulls glad, which can't share a TU with QtGui on macOS);
+    // keep in sync with that define and CMakeLists.txt's project() VERSION.
+    box->setText(tr("JefeCheck %1").arg(QStringLiteral("1.7.0")));
+    box->setInformativeText(
+        tr("<p>Frame review, playback and color correction for film and TV.</p>"
+           "<p>By Daniel Gollas &lt;gollas@jefecorp.com&gt;<br>"
+           "Written 2006 to 2014, released as open source in 2026 under the "
+           "GNU GPL, version 2 or later.</p>"
+           "<p><a href='https://github.com/danielgollas/jefecheck'>"
+           "github.com/danielgollas/jefecheck</a></p>"
+           "<p style='color:#a0a0a0'>Built %1 %2</p>")
+            .arg(QStringLiteral(__DATE__))
+            .arg(QStringLiteral(__TIME__)));
     return box;
 }
 
