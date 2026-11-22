@@ -701,6 +701,9 @@ std::vector<std::string> getPlaylistItemNames();
 void addPlaylistFile(const std::string& path);
 void removePlaylistItem(int index);
 void movePlaylistItem(int index, int direction);  // -1 up, +1 down
+// Move item `from` so it ends up at row `to` (the Playlist dock's card drag and
+// Shift+Up/Down). Out-of-range or equal rows are a no-op.
+void movePlaylistItemTo(int from, int to);
 void clearPlaylist();
 void loadPlaylistItem(int index);
 int  getSelectedPlaylistItem();

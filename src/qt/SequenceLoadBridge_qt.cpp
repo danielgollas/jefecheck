@@ -907,9 +907,14 @@ void removePlaylistItem(int index) {
 }
 
 void movePlaylistItem(int index, int direction) {
+    movePlaylistItemTo(index, index + (direction < 0 ? -1 : 1));
+}
+
+void movePlaylistItemTo(int from, int to) {
     auto* entries = playlistManager.getPlaylist();
-    if (!entries || index < 0 || index >= (int)entries->size()) return;
-    playlistManager.movePlaylistItem(index, direction);
+    const int n = entries ? (int)entries->size() : 0;
+    if (from < 0 || from >= n || to < 0 || to >= n || from == to) return;
+    playlistManager.moveItemTo(from, to);
 }
 
 void clearPlaylist() {
