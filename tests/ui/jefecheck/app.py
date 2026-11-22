@@ -83,6 +83,9 @@ class JefeCheckApp:
         opts = Mac2Options()
         opts.bundle_id = locators.BUNDLE_ID
         opts.app = str(binary)
+        # Mac2 launches from `appPath`; with only the bundle id it starts whichever
+        # copy LaunchServices registered, which may be another build tree's.
+        opts.set_capability("appium:appPath", str(binary))
         opts.arguments = args
         opts.environment = {"JEFECHECK_CONFIG_DIR": str(config_dir)}
         # mac2 spends most of its time on the initial bundle path resolve
@@ -90,7 +93,10 @@ class JefeCheckApp:
         opts.set_capability("appium:newCommandTimeout", 120)
         # WebDriverAgentMac needs to build with xcodebuild on first run.
         # Cold path is 60-90s; warm is sub-second.
-        opts.set_capability("appium:webDriverAgentMacUrl", None)
+        # JEFECHECK_WDA_URL attaches to an already-running WebDriverAgentMac (e.g.
+        # http://127.0.0.1:10100) instead of letting the driver build one; see README.
+        opts.set_capability("appium:webDriverAgentMacUrl",
+                            os.environ.get("JEFECHECK_WDA_URL") or None)
         opts.set_capability("appium:wdaLaunchTimeout", 240000)
         opts.set_capability("appium:wdaConnectionTimeout", 240000)
 

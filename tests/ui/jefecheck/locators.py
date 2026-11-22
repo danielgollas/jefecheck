@@ -124,7 +124,29 @@ DOCK_FXPARAMS = "dock.fxparams"
 FXPARAMS_PANEL = "fxparams.panel"
 FXPARAMS_STATUS = "fxparams.status.label"
 FXPARAMS_ADD = "fxparams.addfx.button"
+FXPARAMS_ADD_MENU = "fxparams.addfx.menu"
 FXPARAMS_LIST = "fxparams.list"
+
+# Per-FX card roles (combine with fx(n, ...)).
+FX_CARD = "card"
+FX_HEADER = "header"
+FX_COLLAPSE = "collapse.button"
+FX_HANDLE = "handle"
+FX_NAME = "name"
+FX_ACTIVE = "active.check"
+FX_REMOVE = "remove.button"
+FX_BODY = "body"
+
+
+def fx(index: int, role: str) -> str:
+    """Build a per-FX-card locator: fx(0, 'name') -> 'fxparams.fx0.name'."""
+    return f"fxparams.fx{index}.{role}"
+
+
+def fx_param(index: int, var_name: str, role: str) -> str:
+    """Build a per-parameter locator:
+    fx_param(0, 'Brightness', 'field') -> 'fxparams.fx0.param.Brightness.field'."""
+    return f"fxparams.fx{index}.param.{var_name}.{role}"
 
 # Remote sessions dialog (modal File → Remote Session…)
 DIALOG_REMOTE = "dialog.remote"
