@@ -57,6 +57,7 @@
 #include "qt/ieventsystem_qt.h"
 #include "qt/FXParamEditors_qt.h"
 #include "qt/MainWindow_qt.h"
+#include "qt/PlaylistPanel_qt.h"
 #include "qt/SequenceLoadBridge_qt.h"
 #include "qt/ReviewSummaryPdf_qt.h"
 #include "qt/ReviewPackage_qt.h"
@@ -137,7 +138,8 @@ static QString resolveVideoTestDir(int argc, char* argv[]) {
 }
 
 // Resolve --playlist-test <image>. Headless .jpl round-trip: add <image>, save to a temp
-// .jpl, clear, reload, and verify the entry count survives (no GL).
+// .jpl, clear, reload, and verify the entry count survives (no GL); then reorder and
+// Clear through an off-screen Playlist dock (PLAYLIST-REORDER lines).
 static QString resolvePlaylistTestFile(int argc, char* argv[]) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::strcmp(argv[i], "--playlist-test") == 0) {
@@ -578,7 +580,12 @@ int main(int argc, char* argv[]) {
         printf("PLAYLIST-TEST: added=%d afterClear=%d afterLoad=%d detailOk=%d file=%s\n",
                added, afterClear, afterLoad, detailOk ? 1 : 0, jpl.c_str());
         fflush(stdout);
-        const bool ok = (added == 2 && afterClear == 0 && afterLoad == 2 && detailOk);
+        // Reorder (card drag, Shift+Up/Down) and Clear through the dock's own event paths.
+        const int reorderFails = PlaylistPanel_Qt::runReorderSelfTest(playlistTestFile);
+        const bool ok = (added == 2 && afterClear == 0 && afterLoad == 2 && detailOk &&
+                         reorderFails == 0);
+        printf("PLAYLIST-TEST RESULT %s\n", ok ? "PASS" : "FAIL");
+        fflush(stdout);
         std::_Exit(ok ? 0 : 2);
     }
 

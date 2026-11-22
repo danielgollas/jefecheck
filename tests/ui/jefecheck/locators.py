@@ -142,15 +142,14 @@ REMOTE_DISCONNECT = "remote.disconnect.button"
 REMOTE_STATUS = "remote.status.label"
 
 # Playlist dock (PlaylistPanel_Qt). Button leaves follow playlist.button.*; per-card leaves are templated by item index i:
-#   playlist.card.<i> (card), .name, .chevron (expand/collapse), .remove
+#   playlist.card.<i> (card), .handle (drag to reorder), .index, .name, .chevron (expand/collapse), .remove
+# Clear asks first: QMessageBox playlist.clear.confirm with .clear / .cancel (Cancel is the default).
 DOCK_PLAYLIST           = "dock.playlist"
 PLAYLIST_PANEL          = "playlist.panel"
 PLAYLIST_LIST           = "playlist.list"
 PLAYLIST_ADD_CURRENT    = "playlist.button.addcurrent"
 PLAYLIST_ADD_FILES      = "playlist.button.addfiles"
 PLAYLIST_REMOVE         = "playlist.button.remove"
-PLAYLIST_UP             = "playlist.button.up"
-PLAYLIST_DOWN           = "playlist.button.down"
 PLAYLIST_CLEAR          = "playlist.button.clear"
 PLAYLIST_LOAD           = "playlist.button.load"
 PLAYLIST_SAVE           = "playlist.button.save"
@@ -161,6 +160,7 @@ PLAYLIST_LOOP           = "playlist.check.loop"
 PLAYLIST_SCALEOVERRIDE  = "playlist.check.scaleoverride"
 PLAYLIST_SCALECOMBO     = "playlist.combo.scale"
 PLAYLIST_STATUS         = "playlist.status.label"
+PLAYLIST_CLEAR_CONFIRM  = "playlist.clear.confirm"
 
 # Render dialog (quadrant/format/range/scale/path/prefix)
 DIALOG_RENDER = "dialog.render"

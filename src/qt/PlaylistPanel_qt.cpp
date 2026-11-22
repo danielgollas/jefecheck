@@ -20,11 +20,21 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
+#include <QScrollBar>
 #include <QStyle>
 #include <QPushButton>
 #include <QSettings>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QApplication>
+#include <QDrag>
+#include <QFile>
+#include <QMessageBox>
+#include <QTemporaryDir>
+#include <QTimer>
+
+#include <cstdio>
 
 namespace {
 constexpr const char* kCompactKey   = "Playlist/compactView";
@@ -71,6 +81,87 @@ QString bitDepthLabel(const std::string& depth) {
 QString itemCount(int n) {
     return n == 1 ? QStringLiteral("1 item") : QStringLiteral("%1 items").arg(n);
 }
+
+// A card drag carries its row and this process's id, so a drag from another
+// JefeCheck window or app never reorders this list.
+constexpr const char* kRowMime = "application/x-jefecheck-playlist-row";
+
+// The grip at the head of each card: a press and a move past the platform drag
+// distance start a drag of the card's row. The panel's viewport event filter
+// shows the drop line and makes the move.
+class PlaylistDragHandle : public QLabel {
+public:
+    PlaylistDragHandle(int row, PlaylistItemCard* card)
+        : QLabel(card), row_(row), card_(card) {
+        using namespace jefe::qt::ui;
+        setPixmap(jefe::qticons::dragHandle().pixmap(QSize(kIconPx, kIconPx)));
+        setAlignment(Qt::AlignCenter);
+        setFixedSize(kIconPx, kControlH);
+        setCursor(Qt::OpenHandCursor);
+        setToolTip("Drag to reorder (Shift+Up / Shift+Down)");
+        setAccessibleName(QString("Reorder item %1").arg(row + 1));
+    }
+
+    static QMimeData* mimeFor(int row) {
+        auto* mime = new QMimeData;
+        mime->setData(kRowMime, QByteArray::number(QCoreApplication::applicationPid()) + ':' +
+                                    QByteArray::number(row));
+        return mime;
+    }
+    // The dragged row, or -1 when the payload is not a card drag from this process.
+    static int rowFrom(const QMimeData* mime) {
+        if (!mime || !mime->hasFormat(kRowMime)) return -1;
+        const QList<QByteArray> parts = mime->data(kRowMime).split(':');
+        if (parts.size() != 2 || parts[0].toLongLong() != QCoreApplication::applicationPid()) return -1;
+        bool ok = false;
+        const int row = parts[1].toInt(&ok);
+        return ok ? row : -1;
+    }
+
+protected:
+    void mousePressEvent(QMouseEvent* ev) override {
+        if (ev->button() == Qt::LeftButton) { pressPos_ = ev->position().toPoint(); pressed_ = true; }
+        ev->accept();   // the list does not select or start its own drag from the grip
+    }
+    void mouseReleaseEvent(QMouseEvent* ev) override { pressed_ = false; ev->accept(); }
+    void mouseMoveEvent(QMouseEvent* ev) override {
+        if (!pressed_ || !(ev->buttons() & Qt::LeftButton)) return;
+        if ((ev->position().toPoint() - pressPos_).manhattanLength() < QApplication::startDragDistance())
+            return;
+        pressed_ = false;
+        // The drag belongs to the list's viewport, not to this grip: a list refresh
+        // during the drag (auto-advance, a peer's playlist) deletes the cards.
+        QWidget* owner = card_->parentWidget() ? card_->parentWidget() : card_;
+        auto* drag = new QDrag(owner);
+        drag->setMimeData(mimeFor(row_));
+        drag->setPixmap(card_->grab());
+        drag->setHotSpot(mapTo(card_, pressPos_));
+        QPointer<PlaylistItemCard> card = card_;
+        drag->exec(Qt::MoveAction, Qt::MoveAction);
+        if (card) emit card->dragEnded();
+    }
+
+private:
+    int row_;
+    PlaylistItemCard* card_;
+    QPoint pressPos_;
+    bool pressed_ = false;
+};
+
+// The accent line between cards where a dragged card will land.
+class DropLine : public QWidget {
+public:
+    explicit DropLine(QWidget* parent) : QWidget(parent) {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setProperty(jefe::qt::ui::kDensityExemptProperty, true);
+        setObjectName("playlist.dropIndicator");
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.fillRect(rect(), QColor(0xd4, 0x77, 0x1e));   // the theme accent
+    }
+};
 }
 
 // ---- PlaylistItemCard implementation ----
@@ -89,8 +180,11 @@ PlaylistItemCard::PlaylistItemCard(int index, const QString& name, bool expanded
     auto* header = new QHBoxLayout();
     applyRowMetrics(header);
 
-    // No drag handle: rows reorder with the arrow buttons or Shift+Up/Down, and a
-    // grip would promise a drag that does nothing (developer_notes.md §25).
+    // The grip drags the card to a new place (developer_notes.md §25).
+    auto* handle = new PlaylistDragHandle(index, this);
+    handle->setObjectName(QString("playlist.card.%1.handle").arg(index));
+    header->addWidget(handle);
+
     indexLabel_ = new QLabel(this);
     indexLabel_->setObjectName(QString("playlist.card.%1.index").arg(index));
     indexLabel_->setProperty("listSecondary", true);
@@ -127,8 +221,8 @@ PlaylistItemCard::PlaylistItemCard(int index, const QString& name, bool expanded
     detail_ = new QWidget(this);
     detail_->setProperty("cardDetail", true);   // QSS: no theme fill behind the rows
     detailLayout_ = new QVBoxLayout(detail_);
-    // Detail rows start at the name's left edge.
-    detailLayout_->setContentsMargins(indexColumnWidth(fontMetrics()) + kGap, 0, 0, 0);
+    // Detail rows start at the name's left edge (past the grip and the index).
+    detailLayout_->setContentsMargins(kIconPx + kGap + indexColumnWidth(fontMetrics()) + kGap, 0, 0, 0);
     detailLayout_->setSpacing(0);
     outer->addWidget(detail_);
 
@@ -247,12 +341,8 @@ PlaylistPanel_Qt::PlaylistPanel_Qt(QWidget* parent) : QWidget(parent) {
         &PlaylistPanel_Qt::onAddFiles);
     removeBtn_ = mkIcon(jefe::qticons::remove(), "playlist.button.remove",
         "Remove the selected item (Delete)", "Remove", &PlaylistPanel_Qt::onRemoveClicked);
-    upBtn_ = mkIcon(jefe::qticons::up(), "playlist.button.up",
-        "Move the selected item up (Shift+Up)", "Move Up", &PlaylistPanel_Qt::onUpClicked);
-    downBtn_ = mkIcon(jefe::qticons::down(), "playlist.button.down",
-        "Move the selected item down (Shift+Down)", "Move Down", &PlaylistPanel_Qt::onDownClicked);
     clearBtn_ = mkIcon(jefe::qticons::trash(), "playlist.button.clear",
-        "Remove every item from the playlist", "Clear", &PlaylistPanel_Qt::onClearClicked);
+        "Remove every item from the playlist (asks first)", "Clear", &PlaylistPanel_Qt::onClearClicked);
     auto* loadBtn = mkIcon(jefe::qticons::folder(), "playlist.button.load",
         "Open a .jpl playlist (replaces this one)…", "Load…", &PlaylistPanel_Qt::onLoadClicked);
     saveBtn_ = mkIcon(jefe::qticons::save(), "playlist.button.save",
@@ -335,7 +425,7 @@ PlaylistPanel_Qt::PlaylistPanel_Qt(QWidget* parent) : QWidget(parent) {
         h->addWidget(w);
         return box;
     };
-    // Buttons sit in groups (add | reorder and remove | file | clear) that wrap
+    // Buttons sit in groups (add | remove | file | clear) that wrap
     // whole: 4 px inside a group, 8 px between groups. Clear, the one action that
     // empties the list, sits last, away from the per-item buttons.
     auto group = [](QWidget* host, std::initializer_list<QWidget*> ws) {
@@ -348,7 +438,7 @@ PlaylistPanel_Qt::PlaylistPanel_Qt(QWidget* parent) : QWidget(parent) {
     auto* row1Host = new QWidget(this);
     auto* row1 = new FlowLayout_Qt(row1Host, 0, kGap, kGapTight);
     row1->addWidget(group(row1Host, {addCurBtn, addFilesBtn}));
-    row1->addWidget(group(row1Host, {upBtn_, downBtn_, removeBtn_}));
+    row1->addWidget(group(row1Host, {removeBtn_}));
     row1->addWidget(group(row1Host, {loadBtn, saveBtn_}));
     row1->addWidget(group(row1Host, {clearBtn_}));
 
@@ -402,8 +492,6 @@ void PlaylistPanel_Qt::updateActionButtons() {
     const int r = selectedRow();
     const int n = list_->count();
     removeBtn_->setEnabled(r >= 0);
-    upBtn_->setEnabled(r > 0);
-    downBtn_->setEnabled(r >= 0 && r < n - 1);
     clearBtn_->setEnabled(n > 0);
     saveBtn_->setEnabled(n > 0);
 }
@@ -434,6 +522,7 @@ void PlaylistPanel_Qt::refreshList() {
         connect(card, &PlaylistItemCard::removeRequested, this, [this](int r) {
             jefe::qt::removePlaylistItem(r); refreshList();
         });
+        connect(card, &PlaylistItemCard::dragEnded, this, &PlaylistPanel_Qt::hideDropIndicator);
         connect(card, &PlaylistItemCard::toggleExpandRequested, this,
                 [this](int r) {
             if (auto* it = list_->item(r))
@@ -481,25 +570,66 @@ void PlaylistPanel_Qt::onRemoveClicked() {
     refreshList();
 }
 
-void PlaylistPanel_Qt::onUpClicked() {
-    const int r = selectedRow();
-    if (r <= 0) return;
-    jefe::qt::movePlaylistItem(r, -1);
+void PlaylistPanel_Qt::moveItem(int from, int to) {
+    const int n = list_->count();
+    if (from < 0 || from >= n || to < 0 || to >= n || from == to) return;
+    jefe::qt::movePlaylistItemTo(from, to);   // the backing vector first, then the view from it
     refreshList();
-    list_->setCurrentRow(r - 1);
-}
-
-void PlaylistPanel_Qt::onDownClicked() {
-    const int r = selectedRow();
-    if (r < 0 || r >= list_->count() - 1) return;
-    jefe::qt::movePlaylistItem(r, +1);
-    refreshList();
-    list_->setCurrentRow(r + 1);
+    list_->setCurrentRow(to);
 }
 
 void PlaylistPanel_Qt::onClearClicked() {
+    const int n = list_->count();
+    if (n == 0 || !confirmClear(n)) return;
     jefe::qt::clearPlaylist();
     refreshList();
+}
+
+bool PlaylistPanel_Qt::confirmClear(int count) {
+    if (clearConfirm_) return clearConfirm_(count);
+    QMessageBox box(QMessageBox::Question, "Clear Playlist",
+                    count == 1 ? QStringLiteral("Clear the playlist? This removes its 1 item.")
+                               : QString("Clear the playlist? This removes all %1.").arg(itemCount(count)),
+                    QMessageBox::NoButton, this);
+    box.setObjectName("playlist.clear.confirm");
+    QPushButton* clear = box.addButton("Clear", QMessageBox::DestructiveRole);
+    clear->setObjectName("playlist.clear.confirm.clear");
+    QPushButton* cancel = box.addButton("Cancel", QMessageBox::RejectRole);
+    cancel->setObjectName("playlist.clear.confirm.cancel");
+    box.setDefaultButton(cancel);
+    box.setEscapeButton(cancel);
+    box.exec();
+    return box.clickedButton() == clear;
+}
+
+int PlaylistPanel_Qt::dropGapAt(const QPoint& viewportPos) const {
+    // The gap above the first row whose middle is below the point; past the last row, the end.
+    const int n = list_->count();
+    for (int r = 0; r < n; ++r)
+        if (viewportPos.y() < list_->visualItemRect(list_->item(r)).center().y()) return r;
+    return n;
+}
+
+void PlaylistPanel_Qt::showDropIndicator(int gap) {
+    const int n = list_->count();
+    if (n == 0 || gap < 0 || gap > n) { hideDropIndicator(); return; }
+    const int y = gap < n ? list_->visualItemRect(list_->item(gap)).top()
+                          : list_->visualItemRect(list_->item(n - 1)).bottom() + 1;
+    if (!dropIndicator_) dropIndicator_ = new DropLine(list_->viewport());
+    using namespace jefe::qt::ui;
+    const int h = 2;
+    dropIndicator_->setGeometry(kGapTight, qMax(0, y - h / 2),
+                                qMax(0, list_->viewport()->width() - 2 * kGapTight), h);
+    dropIndicator_->show();
+    dropIndicator_->raise();
+}
+
+void PlaylistPanel_Qt::hideDropIndicator() {
+    // Made per drag and deleted after, so the idle list carries no extra child.
+    if (!dropIndicator_) return;
+    dropIndicator_->hide();
+    dropIndicator_->deleteLater();
+    dropIndicator_ = nullptr;
 }
 
 void PlaylistPanel_Qt::onSaveClicked() {
@@ -571,8 +701,8 @@ void PlaylistPanel_Qt::showContextMenu(const QPoint& pos) {
     if (!picked) return;
     if (picked == load && r >= 0) loadRow(r);
     else if (picked == remove && r >= 0) { jefe::qt::removePlaylistItem(r); refreshList(); }
-    else if (picked == up) onUpClicked();
-    else if (picked == down) onDownClicked();
+    else if (picked == up) moveItem(r, r - 1);
+    else if (picked == down) moveItem(r, r + 1);
     else if (picked == full) fullPathsCheck_->setChecked(full->isChecked());
     else if (picked == compact) compactCheck_->setChecked(compact->isChecked());
     else if (picked == append && r >= 0) {
@@ -599,10 +729,46 @@ bool PlaylistPanel_Qt::eventFilter(QObject* obj, QEvent* ev) {
             if (r >= 0) { jefe::qt::removePlaylistItem(r); refreshList(); return true; }
         } else if ((ke->modifiers() & Qt::ShiftModifier) &&
                    ke->key() == Qt::Key_Up) {
-            onUpClicked(); return true;
+            moveItem(r, r - 1); return true;
         } else if ((ke->modifiers() & Qt::ShiftModifier) &&
                    ke->key() == Qt::Key_Down) {
-            onDownClicked(); return true;
+            moveItem(r, r + 1); return true;
+        }
+    }
+    // A card dragged by its grip: the drop line follows the pointer, and the drop
+    // moves the backing playlist item, then rebuilds the cards from it.
+    if (obj == list_->viewport()) {
+        if (ev->type() == QEvent::DragEnter || ev->type() == QEvent::DragMove) {
+            auto* de = static_cast<QDragMoveEvent*>(ev);
+            if (PlaylistDragHandle::rowFrom(de->mimeData()) >= 0) {
+                const QPoint pos = de->position().toPoint();
+                showDropIndicator(dropGapAt(pos));
+                // Scroll a long list while the pointer sits at its top or bottom edge.
+                const int edge = jefe::qt::ui::kControlH;
+                QScrollBar* sb = list_->verticalScrollBar();
+                if (pos.y() < edge) sb->setValue(sb->value() - sb->singleStep());
+                else if (pos.y() > list_->viewport()->height() - edge)
+                    sb->setValue(sb->value() + sb->singleStep());
+                de->setDropAction(Qt::MoveAction);
+                de->accept();
+                return true;
+            }
+        } else if (ev->type() == QEvent::DragLeave) {
+            hideDropIndicator();
+        } else if (ev->type() == QEvent::Drop) {
+            auto* de = static_cast<QDropEvent*>(ev);
+            const int from = PlaylistDragHandle::rowFrom(de->mimeData());
+            if (from >= 0) {
+                hideDropIndicator();
+                const int gap = dropGapAt(de->position().toPoint());
+                const int to = gap > from ? gap - 1 : gap;   // the gap below `from` closes up
+                de->setDropAction(Qt::MoveAction);
+                de->accept();
+                // After the drag returns: the move rebuilds the cards, the grip included.
+                if (to != from)
+                    QTimer::singleShot(0, this, [this, from, to]() { moveItem(from, to); });
+                return true;
+            }
         }
     }
     // DropOnly's model rejects URL mime by default, suppressing the Drop event;
@@ -644,4 +810,154 @@ bool PlaylistPanel_Qt::eventFilter(QObject* obj, QEvent* ev) {
         }
     }
     return QWidget::eventFilter(obj, ev);
+}
+
+// ---- --playlist-test: reorder and Clear through the panel's event paths ----
+
+int PlaylistPanel_Qt::runReorderSelfTest(const QString& imagePath) {
+    int fails = 0;
+    auto check = [&fails](bool ok, const char* what, const QString& detail = QString()) {
+        std::printf("PLAYLIST-REORDER %s %s%s%s\n", ok ? "PASS" : "FAIL", what,
+                    detail.isEmpty() ? "" : " ", qPrintable(detail));
+        std::fflush(stdout);
+        if (!ok) ++fails;
+    };
+    auto settle = []() { for (int i = 0; i < 4; ++i) QCoreApplication::processEvents(); };
+
+    // Three items whose names tell them apart: copies of the test image.
+    QTemporaryDir dir;
+    const QString ext = QFileInfo(imagePath).suffix();
+    QStringList names;
+    jefe::qt::clearPlaylist();
+    for (const char* tag : {"a", "b", "c"}) {
+        const QString copy = dir.path() + QString("/reorder_%1.%2").arg(tag, ext);
+        if (!QFile::copy(imagePath, copy)) { check(false, "seed", copy); return fails; }
+        jefe::qt::addPlaylistFile(copy.toStdString());
+        names << QFileInfo(copy).fileName();
+    }
+    auto order = []() {
+        QStringList out;
+        for (const auto& n : jefe::qt::getPlaylistItemNames()) out << QString::fromStdString(n);
+        return out;
+    };
+    auto tagged = [&names](const char* tags) {
+        QStringList want;
+        for (const char* t = tags; *t; ++t) want << names[*t - 'a'];
+        return want;
+    };
+    check(order() == tagged("abc"), "seed order", order().join(","));
+
+    PlaylistPanel_Qt panel;
+    panel.setAttribute(Qt::WA_DontShowOnScreen);
+    panel.resize(320, 600);
+    panel.show();
+    panel.refreshList();
+    settle();
+
+    auto cardNamesMatch = [&]() {
+        const QStringList want = order();
+        // The list's own row widgets: the replaced cards linger until deleteLater runs.
+        for (int i = 0; i < want.size(); ++i) {
+            QWidget* card = panel.list_->item(i) ? panel.list_->itemWidget(panel.list_->item(i)) : nullptr;
+            auto* lab = card ? card->findChild<QLabel*>(QString("playlist.card.%1.name").arg(i)) : nullptr;
+            if (!lab || lab->toolTip() != want[i]) return false;
+        }
+        return panel.list_->count() == want.size();
+    };
+
+    check(!panel.findChild<QPushButton*>("playlist.button.up") &&
+          !panel.findChild<QPushButton*>("playlist.button.down"), "no move up/down buttons");
+    check(panel.findChild<QWidget*>("playlist.card.0.handle") != nullptr, "card has a drag handle");
+
+    // A drag of card `from`, dropped at viewport point `pos`, through the viewport's events.
+    auto dragTo = [&](int from, QPoint pos, bool& indicatorShown) {
+        QWidget* vp = panel.list_->viewport();
+        QMimeData* mime = PlaylistDragHandle::mimeFor(from);
+        QDragEnterEvent enter(pos, Qt::MoveAction, mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(vp, &enter);
+        QDragMoveEvent move(pos, Qt::MoveAction, mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(vp, &move);
+        indicatorShown = panel.dropIndicator_ && panel.dropIndicator_->isVisible();
+        QDropEvent drop(QPointF(pos), Qt::MoveAction, mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(vp, &drop);
+        delete mime;
+        settle();
+    };
+    auto rowRect = [&](int r) { return panel.list_->visualItemRect(panel.list_->item(r)); };
+
+    bool shown = false;
+    {   // Row 0 onto the lower half of row 2: it lands last.
+        const QRect r = rowRect(2);
+        dragTo(0, QPoint(r.center().x(), r.bottom() - 2), shown);
+        check(shown, "drop indicator shows during the drag");
+        check(order() == tagged("bca"), "drag first to last", order().join(","));
+        check(cardNamesMatch(), "cards follow the drag");
+        check(!panel.dropIndicator_ || !panel.dropIndicator_->isVisible(), "indicator gone after the drop");
+    }
+    {   // Row 2 onto the upper half of row 0: it lands first.
+        const QRect r = rowRect(0);
+        dragTo(2, QPoint(r.center().x(), r.top() + 2), shown);
+        check(order() == tagged("abc"), "drag last to first", order().join(","));
+    }
+    {   // Row 0 onto the upper half of row 2: it lands in the middle.
+        const QRect r = rowRect(2);
+        dragTo(0, QPoint(r.center().x(), r.top() + 2), shown);
+        check(order() == tagged("bac"), "drag first to middle", order().join(","));
+        check(panel.list_->currentRow() == 1, "moved item is selected",
+              QString::number(panel.list_->currentRow()));
+    }
+    {   // A drop on its own place changes nothing.
+        const QRect r = rowRect(1);
+        dragTo(1, QPoint(r.center().x(), r.top() + 2), shown);
+        check(order() == tagged("bac"), "drop in place is a no-op", order().join(","));
+    }
+    {   // Shift+Down / Shift+Up go through the same move.
+        panel.list_->setCurrentRow(0);
+        QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::ShiftModifier);
+        QCoreApplication::sendEvent(panel.list_, &down);
+        settle();
+        check(order() == tagged("abc"), "Shift+Down moves down", order().join(","));
+        check(panel.list_->currentRow() == 1, "Shift+Down keeps the selection",
+              QString::number(panel.list_->currentRow()));
+        QKeyEvent up(QEvent::KeyPress, Qt::Key_Up, Qt::ShiftModifier);
+        QCoreApplication::sendEvent(panel.list_, &up);
+        settle();
+        check(order() == tagged("bac"), "Shift+Up moves up", order().join(","));
+        check(cardNamesMatch(), "cards follow the keyboard");
+    }
+
+    // Clear asks first; Cancel keeps the items.
+    auto* clearBtn = panel.findChild<QPushButton*>("playlist.button.clear");
+    int asked = -1;
+    panel.setClearConfirm([&asked](int n) { asked = n; return false; });
+    if (clearBtn) clearBtn->click();
+    check(asked == 3 && order().size() == 3, "Clear asks; Cancel keeps the items",
+          QString("asked=%1 count=%2").arg(asked).arg(order().size()));
+    // The real dialog: it names the count and Cancel is the default.
+    panel.setClearConfirm(nullptr);
+    QString boxText, defaultText;
+    QTimer poll;
+    QObject::connect(&poll, &QTimer::timeout, [&]() {
+        if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            boxText = box->text();
+            if (box->defaultButton()) defaultText = box->defaultButton()->text();
+            box->reject();
+        }
+    });
+    poll.start(20);
+    if (clearBtn) clearBtn->click();
+    poll.stop();
+    check(boxText.contains("3 items") && defaultText == "Cancel" && order().size() == 3,
+          "Clear dialog: count named, Cancel default, Cancel keeps",
+          QString("text=\"%1\" default=%2").arg(boxText, defaultText));
+    panel.setClearConfirm([&asked](int n) { asked = n; return true; });
+    if (clearBtn) clearBtn->click();
+    settle();
+    check(order().isEmpty() && panel.list_->count() == 0, "Clear on confirm empties the list");
+    asked = -1;
+    panel.onClearClicked();
+    check(asked == -1 && clearBtn && !clearBtn->isEnabled(), "empty list: no question, Clear disabled");
+
+    jefe::qt::clearPlaylist();
+    return fails;
 }

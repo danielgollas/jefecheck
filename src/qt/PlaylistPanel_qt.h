@@ -6,6 +6,8 @@
 #include <QWidget>
 #include <QString>
 
+#include <functional>
+
 class QLabel;
 class QListWidget;
 class QListWidgetItem;
@@ -13,8 +15,8 @@ class QPushButton;
 class QToolButton;
 class QVBoxLayout;
 
-// One playlist row: header (index or loaded marker, name, collapse chevron,
-// remove) + a collapsible per-track detail body. Dumb widget — it emits
+// One playlist row: header (drag handle, index or loaded marker, name, collapse
+// chevron, remove) + a collapsible per-track detail body. Dumb widget — it emits
 // intent signals; PlaylistPanel_Qt does the bridge calls.
 class PlaylistItemCard : public QWidget {
     Q_OBJECT
@@ -29,6 +31,7 @@ signals:
     void loadRequested(int index);
     void removeRequested(int index);
     void toggleExpandRequested(int index);
+    void dragEnded();   // the handle's drag finished (dropped anywhere, or cancelled)
 
 protected:
     void mouseDoubleClickEvent(QMouseEvent* ev) override;  // emits loadRequested
@@ -52,6 +55,18 @@ class PlaylistPanel_Qt : public QWidget {
 public:
     explicit PlaylistPanel_Qt(QWidget* parent = nullptr);
 
+    // Move one item so it ends up at row `to`; the backing playlist moves with
+    // it. The card drag, Shift+Up/Down and the context menu all come here.
+    void moveItem(int from, int to);
+
+    // Clear asks first (Clear / Cancel, Cancel default). The hook replaces the
+    // dialog: it gets the item count and returns true to clear. Self-tests use it.
+    void setClearConfirm(std::function<bool(int count)> confirm) { clearConfirm_ = std::move(confirm); }
+
+    // --playlist-test: drives the card drag, keyboard reorder and Clear through
+    // the panel's own event paths on an off-screen panel. Returns the failure count.
+    static int runReorderSelfTest(const QString& imagePath);
+
 public slots:
     void refreshList();
     void advanceToNext();   // called by the idle tick when auto-advance fires
@@ -63,9 +78,8 @@ private:
     void onAddCurrent();
     void onAddFiles();
     void onRemoveClicked();
-    void onUpClicked();
-    void onDownClicked();
     void onClearClicked();
+    bool confirmClear(int count);
     void onSaveClicked();
     void onLoadClicked();
     void loadRow(int row);
@@ -74,11 +88,13 @@ private:
     void updateActionButtons();   // enabled state follows selection and count
     void updateStatus();
     int  selectedRow() const;
+    // Card drag: the gap (0..count) under a viewport point, and the indicator line.
+    int  dropGapAt(const QPoint& viewportPos) const;
+    void showDropIndicator(int gap);
+    void hideDropIndicator();
 
     QListWidget* list_ = nullptr;
     QPushButton* removeBtn_ = nullptr;
-    QPushButton* upBtn_ = nullptr;
-    QPushButton* downBtn_ = nullptr;
     QPushButton* clearBtn_ = nullptr;
     QPushButton* saveBtn_ = nullptr;
     QCheckBox* compactCheck_ = nullptr;
@@ -88,6 +104,8 @@ private:
     QCheckBox* scaleOverrideCheck_ = nullptr;
     QComboBox* scaleCombo_ = nullptr;
     QLabel* status_ = nullptr;
+    QWidget* dropIndicator_ = nullptr;   // made on the first card drag, deleted when it ends
+    std::function<bool(int)> clearConfirm_;
 };
 
 #endif
