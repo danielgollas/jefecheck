@@ -44,17 +44,23 @@ def list_rows_named(app: JefeCheckApp, name: str):
 
 
 def key_cell(app: JefeCheckApp, command: str):
-    """The Key cell on the same row as `command` (the cell right of the name)."""
-    name = list_rows_named(app, command)[0]
-    row = name.find_element(AppiumBy.XPATH, "..")
-    cells = row.find_elements(AppiumBy.XPATH, "./*")
-    return cells[1] if len(cells) > 1 else name
+    """The Key cell on the same row as `command` (the cell right of the name). Mac2 has no
+    parent step, so find the row by the cell it contains, then take its second cell."""
+    tree = app.by_object_name(locators.PREFS_SHORTCUTS_LIST)
+    row = tree.find_element(
+        AppiumBy.IOS_CLASS_CHAIN, f"**/XCUIElementTypeTableRow[$title == '{command}'$]"
+    )
+    cells = row.find_elements(AppiumBy.IOS_CLASS_CHAIN, "*")
+    return cells[1]
 
 
 def capture(app: JefeCheckApp, command: str, key: str) -> None:
     cell = key_cell(app, command)
     app.driver.execute_script("macos: doubleClick", {"elementId": cell.id})
-    app.by_object_name(locators.PREFS_SHORTCUTS_CAPTURE)
+    # Qt leaves in-cell editors out of the macOS accessibility tree, so the capture box
+    # (prefs.shortcuts.capture) cannot be looked up here; it has focus once open, so type into
+    # it after a short settle. `jefecheck --shortcuts-page-test` checks the editor itself.
+    time.sleep(0.5)
     app.send_keys(key)
 
 
@@ -99,7 +105,7 @@ def test_export_change_import_restores(shortcuts_app):
     assert exported.exists() and exported.stat().st_size > 0
 
     app.by_object_name(locators.PREFS_SHORTCUTS_SEARCH).send_keys("play forward")
-    capture(app, "Play Forward", "\u0008")  # Backspace on the empty capture unbinds
+    capture(app, "Play Forward", "\u007f")  # Delete (XCUIKeyboardKeyDelete) on the empty capture unbinds
     assert app.by_object_name_optional(locators.PREFS_SHORTCUTS_CUSTOM) is not None
 
     app.by_object_name(locators.PREFS_SHORTCUTS_IMPORT).click()
@@ -132,6 +138,6 @@ def test_click_i_key_lists_its_commands(shortcuts_app):
     x, y = keymap_point(keymap.size, I_KEY_CENTRE)
     app.driver.execute_script("macos: click", {"elementId": keymap.id, "x": x, "y": y})
     info = app.by_object_name(locators.PREFS_SHORTCUTS_KEYINFO_LIST)
-    text = info.get_attribute("value") or info.text or ""
-    assert "Set In" in text, "the I key's commands were not listed in the side panel"
+    rows = info.find_elements(AppiumBy.IOS_PREDICATE, "title CONTAINS 'Set In Point'")
+    assert rows, "the I key's commands were not listed in the side panel"
     app.by_object_name(locators.PREFERENCES_CANCEL).click()

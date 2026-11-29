@@ -2,6 +2,8 @@
 // Preferences -> Shortcuts keyboard map. See ShortcutKeyboard_qt.h.
 #include "ShortcutKeyboard_qt.h"
 
+#include "AccessibleImage_qt.h"
+
 #include "UiMetrics_qt.h"
 
 #include <QApplication>
@@ -378,6 +380,7 @@ using namespace jefe::shortcuts;  // the colours and sizes above
 ShortcutKeyboard_Qt::ShortcutKeyboard_Qt(QWidget* parent) : QWidget(parent), caps_(sc::ansiLayout())
 {
     setObjectName(QStringLiteral("prefs.shortcuts.keymap"));
+    jefe::qt::exposeAsImage(this);  // one image to VoiceOver and UI tests; keys have no children
     setAccessibleName(tr("Keyboard map"));
     setFocusPolicy(Qt::NoFocus);  // never takes keys from the list or the search box
     setAcceptDrops(true);         // a command dragged from the list binds to the key it lands on
