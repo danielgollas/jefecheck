@@ -1363,6 +1363,10 @@ int gfcSequence::loadSequence() {
 				break;
 			}
 			const int i=job.sourceIndex;
+			// Reading back through a long GOP, the reader keeps the frames it decodes past: at most a
+			// quarter of this track's share of the budget.
+			if ( movieReader )
+				movieReader->setKeepBytes(size_t(std::max<int64_t>(0, frameCache.budgetBytes()/4/frameCache.footageTracks())));
 			gfcFrame tmpFrame;
 			if ( const int delay=g_testDecodeDelayMs.load() )
 				std::this_thread::sleep_for(std::chrono::milliseconds(delay));
