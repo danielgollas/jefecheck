@@ -21,6 +21,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/imgutils.h>
 #include <libavutil/avutil.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/hwcontext.h>
@@ -129,6 +130,11 @@ struct gfcMovieReader::Impl {
     bool eofSent = false;
     int64_t lastIndex = -1;
     std::shared_ptr<AVFrame> last;   // most recently decoded frame (index lastIndex)
+    // Frames decoded past on the way to a seek target, by index (see setKeepBytes).
+    std::map<int64_t, std::shared_ptr<AVFrame>> keep;
+    size_t keepBytes = 0;
+    size_t keepCap = size_t(256) << 20;
+    int64_t keepHits = 0;
     // Every frame a keyframe (ProRes, DNx). Such decoders get slice threads only, so a seek is cheap;
     // a flushed frame-threaded decoder needs about one packet per thread first.
     bool intraOnly = false;
@@ -185,6 +191,8 @@ struct gfcMovieReader::Impl {
 
     void release() {
         releaseAudio();
+        clearKeep();
+        keepHits = 0;
         last.reset();
         lastIndex = -1;
         eofSent = false;
@@ -485,8 +493,32 @@ struct gfcMovieReader::Impl {
         return pts == AV_NOPTS_VALUE ? fallback : indexOf(pts);
     }
 
-    // Decodes forward until the frame at or after `index`; leaves it in `last`.
-    bool decodeUntil(int64_t index, std::string* err) {
+    static size_t frameBytes(const AVFrame* f) {
+        const int n = av_image_get_buffer_size(AVPixelFormat(f->format), f->width, f->height, 1);
+        return n > 0 ? size_t(n) : 0;
+    }
+
+    void clearKeep() {
+        keep.clear();
+        keepBytes = 0;
+    }
+
+    // Holds a frame decoded past; the lowest indices (furthest from the target) go first.
+    void keepFrame(int64_t idx, std::shared_ptr<AVFrame> f) {
+        const size_t bytes = frameBytes(f.get());
+        if (bytes == 0 || bytes > keepCap) return;
+        auto [it, added] = keep.try_emplace(idx, f);
+        if (!added) { keepBytes -= frameBytes(it->second.get()); it->second = std::move(f); }
+        keepBytes += bytes;
+        while (keepBytes > keepCap && !keep.empty()) {
+            keepBytes -= frameBytes(keep.begin()->second.get());
+            keep.erase(keep.begin());
+        }
+    }
+
+    // Decodes forward until the frame at or after `index`; leaves it in `last`. With keepBelow
+    // (after a seek), the frames before it are kept rather than freed.
+    bool decodeUntil(int64_t index, std::string* err, bool keepBelow = false) {
         int64_t expected = lastIndex + 1;
         for (;;) {
             std::shared_ptr<AVFrame> f(av_frame_alloc(), FrameDeleter{});
@@ -501,11 +533,13 @@ struct gfcMovieReader::Impl {
                 lastIndex = idx;
                 return true;
             }
+            if (keepBelow) keepFrame(idx, std::move(f));
         }
     }
 
     bool seekTo(int64_t index, std::string* err) {
         last.reset();
+        clearKeep();
         int ret = av_seek_frame(fmt, vstream, tsOf(index), AVSEEK_FLAG_BACKWARD);
         if (ret < 0) { setErr(err, "seek failed: " + avErr(ret)); return false; }
         avcodec_flush_buffers(dec);
@@ -516,11 +550,13 @@ struct gfcMovieReader::Impl {
         return true;
     }
 
-    void fillFrame(gfcMovieFrame& out) const {
-        const AVFrame* f = last.get();
+    void fillFrame(gfcMovieFrame& out) const { fillFrame(last, lastIndex, out); }
+
+    static void fillFrame(const std::shared_ptr<AVFrame>& frame, int64_t index, gfcMovieFrame& out) {
+        const AVFrame* f = frame.get();
         const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(AVPixelFormat(f->format));
         out = gfcMovieFrame{};
-        out.index = lastIndex;
+        out.index = index;
         out.width = f->width;
         out.height = f->height;
         out.bitDepth = desc ? desc->comp[0].depth + desc->comp[0].shift : 8;
@@ -539,7 +575,7 @@ struct gfcMovieReader::Impl {
             out.plane[p].height = chroma ? AV_CEIL_RSHIFT(f->height, desc->log2_chroma_h) : f->height;
             out.plane[p].strideBytes = f->linesize[p];
         }
-        out.owner = last;  // shared_ptr<AVFrame> -> shared_ptr<void>, same deleter
+        out.owner = frame;  // shared_ptr<AVFrame> -> shared_ptr<void>, same deleter
     }
 };
 
@@ -677,23 +713,33 @@ bool gfcMovieReader::readFrame(int64_t index, gfcMovieFrame& out, std::string* e
     if (!d.hardwareTried) {
         d.hardwareTried = true;
         if (gHardwareAllowed.load() && d.startHardware()) {
+            d.clearKeep();
             d.last.reset();
             d.lastIndex = -1;
         }
     }
+    std::shared_ptr<AVFrame> kept;
     if (!(d.last && index == d.lastIndex)) {
+        if (auto it = d.keep.find(index); it != d.keep.end()) {
+            kept = std::move(it->second);
+            d.keepBytes -= Impl::frameBytes(kept.get());
+            d.keep.erase(it);
+            ++d.keepHits;
+        }
+    }
+    if (!kept && !(d.last && index == d.lastIndex)) {
         // A short skip forward in a long-GOP stream decodes on (a seek would go
         // back to the keyframe and decode further); an intra-only stream seeks.
         const bool onward = d.last && index > d.lastIndex &&
             (index == d.lastIndex + 1 || (!d.intraOnly && index - d.lastIndex <= Impl::kDecodeOnward));
-        bool ok = (onward || d.seekTo(index, err)) && d.decodeUntil(index, err);
+        bool ok = (onward || d.seekTo(index, err)) && d.decodeUntil(index, err, !onward);
         // A hardware frame of another size counts as a failure (a decoder that crops odd sizes).
         if (ok && d.hardwareActive && (d.last->width != d.info.width || d.last->height != d.info.height)) {
             setErr(err, "hardware frame size differs");
             ok = false;
         }
         if (!ok && d.hardwareActive)
-            ok = d.stopHardware(err) && d.seekTo(index, err) && d.decodeUntil(index, err);
+            ok = d.stopHardware(err) && d.seekTo(index, err) && d.decodeUntil(index, err, true);
         if (!ok) {
             d.last.reset();
             d.lastIndex = -1;
@@ -703,7 +749,8 @@ bool gfcMovieReader::readFrame(int64_t index, gfcMovieFrame& out, std::string* e
     }
     d.pumpAudio(gfcAudioClip::frameStartSample(index + 1, d.info.rateNum, d.info.rateDen));
     d.readAhead();
-    d.fillFrame(out);
+    if (kept) Impl::fillFrame(kept, index, out);
+    else d.fillFrame(out);
     return true;
 }
 
@@ -715,6 +762,25 @@ bool gfcMovieReader::hardwareDecodingAllowed() { return gHardwareAllowed.load();
 int64_t gfcMovieReader::readAheadThrough() const {
     std::lock_guard<std::mutex> lock(d_->m);
     return d_->readAheadTo;
+}
+
+void gfcMovieReader::setKeepBytes(size_t bytes) {
+    std::lock_guard<std::mutex> lock(d_->m);
+    d_->keepCap = bytes;
+    while (d_->keepBytes > bytes && !d_->keep.empty()) {
+        d_->keepBytes -= Impl::frameBytes(d_->keep.begin()->second.get());
+        d_->keep.erase(d_->keep.begin());
+    }
+}
+
+size_t gfcMovieReader::keptBytes() const {
+    std::lock_guard<std::mutex> lock(d_->m);
+    return d_->keepBytes;
+}
+
+int64_t gfcMovieReader::keepHits() const {
+    std::lock_guard<std::mutex> lock(d_->m);
+    return d_->keepHits;
 }
 
 int64_t gfcMovieReader::videoPacketsSent() const {

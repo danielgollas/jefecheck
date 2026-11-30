@@ -143,6 +143,58 @@ int movieReaderSelfTest(const std::string& dir) {
                     ? "hevc long GOP: skips decoded on (+5, +12) and sought (+13 more) match a fresh random-access read"
                     : "h264 long GOP: skips decoded on (+5, +12) and sought (+13 more) match a fresh random-access read");
     }
+    // Reverse through a long GOP: after a backward seek the reader keeps the frames it decoded on the way,
+    // so the next reverse reads decode nothing. Every frame is the forward read's; the keep stays under its cap.
+    for (const char* clip : {"/h264_25.mp4", "/h264_longgop_25.mp4", "/hevc_longgop_25.mp4"}) {
+        const std::string c(clip);
+        const std::string tag = c == "/h264_25.mp4" ? "h264 gop12" : c.find("hevc") != std::string::npos ? "hevc" : "h264";
+        gfcMovieReader fwd; gfcMovieFrame fr;
+        std::vector<std::vector<uint8_t>> want(48);
+        bool ok = fwd.open(dir+clip, &err);
+        for (int k = 0; ok && k < 48; ++k) { ok = fwd.readFrame(k, fr, &err) && fr.index == k; if (ok) want[k] = bytesOf(fr); }
+        auto reverse = [&](gfcMovieReader& r, int64_t cap, int64_t& packets, bool& underCap) {
+            bool same = ok && r.open(dir+clip, &err);
+            if (cap >= 0) r.setKeepBytes(size_t(cap));
+            underCap = true;
+            const int64_t before = r.videoPacketsSent();
+            for (int k = 47; same && k >= 0; --k) {
+                same = r.readFrame(k, fr, &err) && fr.index == k && !want[k].empty() && bytesOf(fr) == want[k];
+                if (cap >= 0 && r.keptBytes() > size_t(cap)) underCap = false;
+            }
+            packets = r.videoPacketsSent() - before;
+            return same;
+        };
+        {   gfcMovieReader r; int64_t packets = 0; bool under = true;
+            const bool same = reverse(r, -1, packets, under);
+            std::printf("MOVIE-READER: %s reverse 47..0, %lld packets, %lld kept hits\n", tag.c_str(), (long long)packets, (long long)r.keepHits());
+            check(same, (tag + " reverse 47..0: every frame matches the forward read").c_str());
+            check(packets <= 2 * 48 && r.keepHits() > 0, (tag + " reverse 47..0: kept frames, at most 2 packets per frame").c_str());
+        }
+        {   const int64_t frameBytes = int64_t(320) * 180 * 3 / 2;   // 8-bit 4:2:0
+            gfcMovieReader r; int64_t packets = 0; bool under = true;
+            const bool same = reverse(r, 3 * frameBytes, packets, under);
+            check(same && under && r.keepHits() > 0, (tag + " reverse under a 3-frame cap: frames match, the keep stays under it").c_str());
+        }
+        {   gfcMovieReader r; int64_t packets = 0; bool under = true;
+            const bool same = reverse(r, 1, packets, under);
+            std::printf("MOVIE-READER: %s reverse 47..0 with nothing kept, %lld packets\n", tag.c_str(), (long long)packets);
+            check(same && under && r.keepHits() == 0, (tag + " reverse under a 1-byte cap: nothing kept, frames match").c_str());
+        }
+        {   // Reverse play also asks for frames just behind the playhead (ahead of the decoder).
+            gfcMovieReader r; bool same = ok && r.open(dir+clip, &err);
+            for (int k : {30, 29, 31, 28, 27}) same = same && r.readFrame(k, fr, &err) && fr.index == k && bytesOf(fr) == want[k];
+            check(same && r.keepHits() >= 2, (tag + " reverse with a forward read between: frames match, the keep survives it").c_str());
+        }
+    }
+    {   // After a timestamp gap, kept frames carry their real index.
+        gfcMovieReader rev; gfcMovieFrame fr, want; bool same = rev.open(dir+"/gap_25.mov", &err);
+        for (int k = 40; same && k >= 0; --k) {
+            gfcMovieReader fresh;
+            same = rev.readFrame(k, fr, &err) && fresh.open(dir+"/gap_25.mov", &err) && fresh.readFrame(k, want, &err) &&
+                   fr.index == want.index && bytesOf(fr) == bytesOf(want);
+        }
+        check(same, "gap clip reverse 40..0: every frame matches a fresh random-access read");
+    }
     // Intra-only (ProRes): a backward read is one seek, and the decoder returns the sought frame
     // from that one packet (slice threads only).
     {   gfcMovieReader seqR, rev; gfcMovieFrame fr;
@@ -160,6 +212,7 @@ int movieReaderSelfTest(const std::string& dir) {
         std::printf("MOVIE-READER: prores reverse 23..0, at most %lld packets per read\n", (long long)worst);
         check(same, "prores read backwards 23..0: right index and bytes of a sequential read");
         check(ok && worst <= 2, "prores backward read: at most 2 packets sent per frame");
+        check(rev.keepHits() == 0, "prores backward read: intra-only, nothing kept");
     }
     std::printf("MOVIE-READER: pass=%d fail=%d\n", pass, fail);
     return fail;
