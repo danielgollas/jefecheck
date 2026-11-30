@@ -117,6 +117,7 @@ public:
     uint64_t generation() const;
     Stats stats() const;
     size_t costPerTimelineFrame() const;  // sum of frameBytes over tracks with footage
+    int footageTracks() const;            // tracks with footage, at least 1 (the movie readers' keep share)
     int score(int track, int sourceIndex) const;   // the priority above, for tests
 
 private:

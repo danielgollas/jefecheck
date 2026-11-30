@@ -90,6 +90,14 @@ public:
     // Self-test hook: while set, opening an audio decoder fails after its
     // context is allocated (the "sound cannot be decoded" path).
     static void testFailAudioDecoderOpen(bool fail);
+    // After a backward seek, the frames decoded on the way to the one asked for are kept, so
+    // reading back through a long-GOP stream decodes each frame about once. At most `bytes`
+    // are held (the frames furthest below the last seek target go first); 0 keeps nothing.
+    // Cleared on every seek, a hardware fallback and close. Default 256 MB.
+    void setKeepBytes(size_t bytes);
+    size_t keptBytes() const;
+    // Self-test hook: reads answered from the kept frames since open().
+    int64_t keepHits() const;
     // Self-test hook: video packets sent to the decoder since open().
     int64_t videoPacketsSent() const;
     // Self-test hook: the file offset the OS has been asked to read ahead to

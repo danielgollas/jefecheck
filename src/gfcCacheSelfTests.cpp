@@ -1411,6 +1411,7 @@ int cacheTracksSelfTest(const std::string& dir) {
     bool bNone = true;
     for (int t : residentTimeline(b)) bNone &= t > 14;
     check(bNone, "at 5: B holds nothing at 5..14 (its footage starts at 51)");
+    check(frameCache.footageTracks() == 3, "three tracks with footage: footageTracks() is 3");
 
     std::printf("CACHE-TRACKS: pass=%d fail=%d\n", pass, fail);
     return fail;

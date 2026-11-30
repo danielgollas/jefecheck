@@ -275,6 +275,13 @@ gfcFrameCache::Stats gfcFrameCache::stats() const {
     return s;
 }
 
+int gfcFrameCache::footageTracks() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    int n = 0;
+    for (const Track& tr : tracks_) n += hasFootage(tr) ? 1 : 0;
+    return std::max(n, 1);
+}
+
 size_t gfcFrameCache::costPerTimelineFrame() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return costLocked();
