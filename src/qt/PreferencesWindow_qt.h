@@ -22,6 +22,7 @@
 #include "Shortcuts_qt.h"
 
 #include <memory>
+#include <vector>
 
 // Forward-declared only — gfcStructures.h pulls glad/glad.h, which cannot
 // share a translation unit with QOpenGLWidget on macOS (see
@@ -35,6 +36,7 @@ class QComboBox;
 class QDoubleSpinBox;
 class QListWidget;
 class QPushButton;
+class QScrollArea;
 class QSpinBox;
 class QStackedWidget;
 class QTimer;
@@ -56,9 +58,10 @@ public:
     // Escape, the window close button and Cancel all end up here and revert.
     void reject() override;
     // The size the dialog opens at on a screen with this much room (available geometry):
-    // 940 x 660 (room for the Shortcuts keyboard map), less where the screen is smaller, so
-    // the Done / Cancel row never falls under a taskbar.
-    static QSize initialSize(const QSize& available);
+    // 940 wide (room for the Shortcuts keyboard map) and as tall as the tallest page needs
+    // (`contentHeight`, at least 660), less where the screen is smaller, so the Done / Cancel
+    // row never falls under a taskbar. A shorter window scrolls each page.
+    static QSize initialSize(const QSize& available, int contentHeight = 0);
 
 signals:
     // Emitted continuously while the dialog is open so the owner can repaint
@@ -83,6 +86,7 @@ private:
 
     QListWidget* sidebar_ = nullptr;
     QStackedWidget* pages_ = nullptr;
+    std::vector<QScrollArea*> pageScrolls_;  // one per page, in sidebar order (addPage)
     QTimer* liveTimer_ = nullptr;  // drives viewportRepaintRequested() while open
 
     // Text page widgets — kept as members so writeTextPrefs() (called on

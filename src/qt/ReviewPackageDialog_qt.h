@@ -45,7 +45,9 @@ protected:
 
 private:
     void stepOnce();
-    void finishWith(bool ok, const QString& message);
+    /** @a error defaults to !ok; a cancel passes false (neutral, not red). */
+    void finishWith(bool ok, const QString& message, bool error);
+    void finishWith(bool ok, const QString& message) { finishWith(ok, message, !ok); }
     void setInputsEnabled(bool enabled);
     void updateSizeLabel();
 

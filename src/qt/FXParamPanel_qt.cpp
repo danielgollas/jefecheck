@@ -89,9 +89,9 @@ FXParamPanel_Qt::FXParamPanel_Qt(QWidget* parent) : QWidget(parent) {
     addButton_->setObjectName("fxparams.addfx.button");
     addButton_->setAccessibleName("Add FX");
     addButton_->setIcon(jefe::qticons::add());
-    addButton_->setIconSize(QSize(14, 14));
+    addButton_->setIconSize(QSize(ui::kIconPx, ui::kIconPx));
     addButton_->setText("Add FX");
-    addButton_->setToolTip("Add an effect to the active plate");
+    addButton_->setToolTip("Add an effect to the active plate's stack");
     addButton_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     addButton_->setPopupMode(QToolButton::InstantPopup);
     // Hide the built-in menu-indicator caret — the + icon is the affordance.
@@ -105,9 +105,9 @@ FXParamPanel_Qt::FXParamPanel_Qt(QWidget* parent) : QWidget(parent) {
     // No accessibleName on the status label: Mac AX would report it as AXTitle instead
     // of letting setText drive AXValue.
     status_ = new QLabel(this);
-    status_->setStyleSheet("color: #888; font-style: italic;");
+    status_->setStyleSheet("color: #888;");
     status_->setObjectName("fxparams.status.label");
-    status_->setText("FX: initializing");
+    status_->setWordWrap(true);
 
     list_ = new FXReorderList_Qt(this);
     list_->setObjectName("fxparams.list");
@@ -150,6 +150,7 @@ FXParamPanel_Qt::FXParamPanel_Qt(QWidget* parent) : QWidget(parent) {
     outer->setSpacing(ui::kGapTight);
     outer->addLayout(topRow);
     outer->addWidget(status_);
+    outer->addSpacing(ui::kGapTight);  // 8 px from the summary to the first card
     outer->addWidget(list_, /*stretch*/ 1);
 
     refresh();
@@ -159,7 +160,7 @@ void FXParamPanel_Qt::rebuildAddMenu() {
     addMenu_->clear();
     const auto entries = jefe::qt::getAvailableFXMenu();
     if (entries.empty()) {
-        QAction* a = addMenu_->addAction(tr("(no FX loaded)"));
+        QAction* a = addMenu_->addAction(tr("No effects found in the FX folder"));
         a->setEnabled(false);
         return;
     }
@@ -343,13 +344,14 @@ void FXParamPanel_Qt::rebuild(int active, const std::vector<jefe::qt::FXMeta>& s
     powerButtons_.clear();
     lastCardWidth_ = -1;
 
+    // Plates are numbered from 1 everywhere else in the UI (Plate Manager, mini map).
     if (active < 0) {
-        status_->setText("No active plate.");
+        status_->setText("No active plate. Click a plate in the viewport to edit its effects.");
         refreshing_ = false;
         return;
     }
     if (stack.empty()) {
-        status_->setText(QString("Plate %1: no FX. Use \"+ Add FX\".").arg(active));
+        status_->setText(QString("Plate %1 has no effects. Use Add FX to add one.").arg(active + 1));
         refreshing_ = false;
         return;
     }
@@ -392,12 +394,13 @@ void FXParamPanel_Qt::rebuild(int active, const std::vector<jefe::qt::FXMeta>& s
         const bool collapsed = collapsed_.count(collapseKey) != 0;
         auto* chevron = new QToolButton(header);
         chevron->setObjectName(fxBase + ".collapse.button");
-        chevron->setAccessibleName(QString("Collapse FX %1").arg(fxIdx));
+        const QString shortName = displayName(fx);
+        chevron->setAccessibleName(QString(collapsed ? "Expand %1" : "Collapse %1").arg(shortName));
         chevron->setToolTip(collapsed ? "Show this effect's controls" : "Hide this effect's controls");
         chevron->setIcon(jefe::qticons::chevron(!collapsed));
-        chevron->setAutoRaise(true);
         ui::makeIconButton(chevron);
-        chevron->setStyleSheet("QToolButton { padding: 0; }");
+        // Header tools (collapse, power, remove) share one borderless look.
+        chevron->setStyleSheet(jefe::qt::kFXBareToolStyle);
         headerLay->addWidget(chevron);
 
         // The handle and the empty card area ignore presses, so they reach the list
@@ -412,8 +415,7 @@ void FXParamPanel_Qt::rebuild(int active, const std::vector<jefe::qt::FXMeta>& s
 
         QToolButton* power = makePowerToggle(header);
         power->setObjectName(fxBase + ".active.check");
-        power->setAccessibleName(QString("FX %1 active").arg(fxIdx));
-        power->setToolTip("Enable / disable this effect");
+        power->setAccessibleName(QString("%1 on").arg(shortName));
         power->setChecked(fx.active);
         powerButtons_.push_back(power);
         connect(power, &QToolButton::toggled, this, [this, active, fxNow](bool on) {
@@ -425,7 +427,7 @@ void FXParamPanel_Qt::rebuild(int active, const std::vector<jefe::qt::FXMeta>& s
         headerLay->addWidget(power);
 
         const QString fullName = QString::fromStdString(!fx.menuName.empty() ? fx.menuName : fx.name);
-        auto* nameLab = new ElidedLabel(displayName(fx), header);
+        auto* nameLab = new ElidedLabel(shortName, header);
         nameLab->setObjectName(fxBase + ".name");
         nameLab->setToolTip(fullName);
         QFont bold = nameLab->font();
@@ -435,11 +437,11 @@ void FXParamPanel_Qt::rebuild(int active, const std::vector<jefe::qt::FXMeta>& s
 
         auto* removeBtn = new QToolButton(header);
         removeBtn->setObjectName(fxBase + ".remove.button");
-        removeBtn->setAccessibleName(QString("Remove FX %1").arg(fxIdx));
+        removeBtn->setAccessibleName(QString("Remove %1").arg(shortName));
         removeBtn->setIcon(jefe::qticons::remove());
-        removeBtn->setToolTip("Remove this effect");
+        removeBtn->setToolTip("Remove this effect from the stack");
         ui::makeIconButton(removeBtn);
-        removeBtn->setStyleSheet("QToolButton { padding: 0; }");
+        removeBtn->setStyleSheet(jefe::qt::kFXBareToolStyle);
         connect(removeBtn, &QToolButton::clicked, this, [this, active, fxNow]() {
             const int at = fxNow();
             if (refreshing_ || at < 0) return;
@@ -459,13 +461,14 @@ void FXParamPanel_Qt::rebuild(int active, const std::vector<jefe::qt::FXMeta>& s
         bodyLay->setSpacing(ui::kGapTight);
         cardLay->addWidget(body);
         body->setVisible(!collapsed);
-        connect(chevron, &QToolButton::clicked, this, [this, chevron, body, collapseKey]() {
+        connect(chevron, &QToolButton::clicked, this, [this, chevron, body, collapseKey, shortName]() {
             const bool nowCollapsed = body->isVisible();
             if (nowCollapsed) collapsed_.insert(collapseKey);
             else collapsed_.erase(collapseKey);
             body->setVisible(!nowCollapsed);
             chevron->setIcon(jefe::qticons::chevron(!nowCollapsed));
             chevron->setToolTip(nowCollapsed ? "Show this effect's controls" : "Hide this effect's controls");
+            chevron->setAccessibleName(QString(nowCollapsed ? "Expand %1" : "Collapse %1").arg(shortName));
             relayoutCards();  // the list item takes the card's new height
         });
 
@@ -588,8 +591,10 @@ void FXParamPanel_Qt::rebuild(int active, const std::vector<jefe::qt::FXMeta>& s
                     const auto choices = is3D ? jefe::qt::getCubeLutChoices() : jefe::qt::getLut1DChoices();
                     QWidget* control = nullptr;
                     if (choices.empty()) {
-                        auto* none = new QLabel(QString("(no %1 LUTs loaded)").arg(is3D ? "3D" : "1D"));
-                        none->setStyleSheet("color:#888; font-style:italic;");
+                        // #9a9a9a: #888 is under 4.5:1 on the card fill.
+                        auto* none = new QLabel(QString("No %1 LUTs loaded").arg(is3D ? "3D" : "1D"));
+                        none->setStyleSheet("color: #9a9a9a;");
+                        none->setToolTip("Load one in the LUTs panel (drop a file there), then pick it here.");
                         none->setObjectName(base + ".value");
                         control = none;
                     } else {
@@ -650,7 +655,7 @@ void FXParamPanel_Qt::rebuild(int active, const std::vector<jefe::qt::FXMeta>& s
                 case fxui::RowKind::Heading: {
                     auto* heading = new QLabel(QString::fromStdString(row.group), body);
                     heading->setObjectName(QString("%1.group.%2").arg(fxBase, QString::fromStdString(row.group)));
-                    heading->setStyleSheet("color: #777; font-style: italic;");
+                    heading->setStyleSheet("color: #9a9a9a; font-weight: 600;");  // #777 was 3.2:1 on the card
                     heading->setFixedHeight(ui::kControlH);
                     bodyLay->addWidget(heading);
                     break;
@@ -711,8 +716,11 @@ void FXParamPanel_Qt::rebuild(int active, const std::vector<jefe::qt::FXMeta>& s
         else if (!c.fileColour.isEmpty()) c.label->setStyleSheet(QString("color: %1;").arg(c.fileColour));
     }
 
-    status_->setText(QString("Plate %1 — %2 FX, %3 params (%4 editable)")
-                         .arg(active).arg(stack.size()).arg(paramCount).arg(editableCount));
+    // The cards show every parameter, so the summary names only the plate and the count.
+    (void)paramCount;
+    (void)editableCount;
+    status_->setText(stack.size() == 1 ? QString("Plate %1 \u00b7 1 effect").arg(active + 1)
+                                       : QString("Plate %1 \u00b7 %2 effects").arg(active + 1).arg(stack.size()));
     relayoutCards();
     refreshing_ = false;
 }

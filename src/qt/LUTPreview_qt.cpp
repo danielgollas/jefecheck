@@ -70,7 +70,7 @@ void LutCurveWidget::paintEvent(QPaintEvent*) {
 
     if (samples_.size() < 2) {
         p.setPen(QColor(120, 120, 120));
-        p.drawText(plot, Qt::AlignCenter, "no 1D data");
+        p.drawText(plot, Qt::AlignCenter, "No curve data");
         return;
     }
     const int n = (int)samples_.size();
@@ -122,6 +122,8 @@ LutCloudWidget::LutCloudWidget(QWidget* parent) : QOpenGLWidget(parent) {
     setMinimumSize(LUTPreview_Qt::kCanvasMinW, LUTPreview_Qt::kCanvasMinH);
     setProperty(jefe::qt::ui::kDensityExemptProperty, true);
     setFocusPolicy(Qt::StrongFocus);   // so the F key reaches keyPressEvent
+    // The camera has no visible controls, so the tooltip is where it is learned.
+    setToolTip("Drag to orbit, scroll to zoom. Alt+middle-drag pans, Alt+right-drag dollies. F frames the cube.");
     // Optional auto-spin (off by default; the camera is the main interaction).
     spin_ = new QTimer(this);
     spin_->setInterval(33);  // ~30fps
@@ -508,6 +510,17 @@ LUTPreview_Qt::LUTPreview_Qt(QWidget* parent) : QWidget(parent) {
     stack_ = new QStackedWidget(this);
     emptyPage_ = new QWidget(this);
     emptyPage_->setMinimumHeight(60);
+    {
+        // Empty state: say what goes here and how to get it, not a blank box.
+        auto* hint = new QLabel("Select a LUT in the list to see its curve or cube.", emptyPage_);
+        hint->setObjectName("lut.preview.empty");
+        hint->setAlignment(Qt::AlignCenter);
+        hint->setWordWrap(true);
+        hint->setStyleSheet("color: #888;");
+        auto* el = new QVBoxLayout(emptyPage_);
+        el->setContentsMargins(0, 0, 0, 0);
+        el->addWidget(hint);
+    }
     curve_ = new LutCurveWidget(this);
     cloud_ = new LutCloudWidget(this);
     stack_->addWidget(emptyPage_);   // index 0
@@ -533,15 +546,20 @@ LUTPreview_Qt::LUTPreview_Qt(QWidget* parent) : QWidget(parent) {
 
     auto* solid = new QCheckBox("Solid", controls_);
     solid->setObjectName("lut.preview.mode.solid");
+    solid->setToolTip("Draw the cube's outer faces as solid colour");
     auto* grid = new QCheckBox("Grid", controls_);
     grid->setObjectName("lut.preview.mode.grid");
+    grid->setToolTip("Draw the lattice joining the cube's nodes");
     auto* dots = new QCheckBox("Dots", controls_);
     dots->setObjectName("lut.preview.mode.dots");
+    dots->setToolTip("Draw a marker at every node");
     dots->setChecked(true);
     auto* deformed = new QCheckBox("Deformed", controls_);
     deformed->setObjectName("lut.preview.deformed");
+    deformed->setToolTip("Move each node to its output colour, so the cube shows what the LUT does");
     auto* autospin = new QCheckBox("Spin", controls_);
     autospin->setObjectName("lut.preview.autospin");
+    autospin->setToolTip("Turn the cube slowly");
 
     auto* marker = new QComboBox(controls_);
     marker->setObjectName("lut.preview.marker");
@@ -549,19 +567,22 @@ LUTPreview_Qt::LUTPreview_Qt(QWidget* parent) : QWidget(parent) {
     marker->addItem("Mini-cube");    // MarkerCube
     marker->addItem("Tetrahedron");  // MarkerTetra
     marker->setMinimumWidth(90);
+    marker->setAccessibleName("Node marker");
+    marker->setToolTip("Marker drawn at each node");
 
     auto* bg = new QSlider(Qt::Horizontal, controls_);
     bg->setObjectName("lut.preview.bg");
     bg->setRange(0, 100);
     bg->setValue(50);
-    bg->setToolTip("Background brightness");
+    bg->setToolTip("Background brightness behind the cube");
+    bg->setAccessibleName("Background brightness");
     bg->setMinimumWidth(80);
 
     // Label + slider are one pair so they never split across lines.
     auto* bgPair = new QWidget(controls_);
     auto* bgL = new QHBoxLayout(bgPair);
     jefe::qt::ui::applyRowMetrics(bgL, jefe::qt::ui::kGapTight);
-    auto* bgLbl = new QLabel("Bg", bgPair);
+    auto* bgLbl = new QLabel("Background", bgPair);   // was "Bg": spelled out, it fits the flow row
     bgLbl->setMinimumHeight(jefe::qt::ui::kControlH);
     bgLbl->setAlignment(Qt::AlignVCenter);
     bgL->addWidget(bgLbl, 0, Qt::AlignVCenter);

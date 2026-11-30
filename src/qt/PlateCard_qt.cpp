@@ -141,7 +141,7 @@ PlateCard_Qt::PlateCard_Qt(int id, gfcPlateGUI_Qt* external, QWidget* parent)
     layerBox_->setProperty(ui::kDensityElidedProperty, true);
     layerBox_->setObjectName(objPrefix_ + ".layer.combo");
     layerBox_->setAccessibleName("Layer");
-    layerBox_->setToolTip("Image layer / channel group driving this plate");
+    layerBox_->setToolTip("Image layer shown on this plate (multi-layer EXR files)");
 
     // Aspect ratio control with the letterbox toggle in its popup. The checkbox keeps the
     // `crop.button` leaf objectName for UI-test locators; its visible label is "Letterbox".
@@ -150,7 +150,7 @@ PlateCard_Qt::PlateCard_Qt(int id, gfcPlateGUI_Qt* external, QWidget* parent)
     ui::useWidgetRect(aspectCrop_);
     aspectCrop_->setObjectName(objPrefix_ + ".aspect.combo");
     aspectCrop_->setAccessibleName("Aspect ratio");
-    aspectCrop_->setToolTip("Aspect ratio");
+    aspectCrop_->setToolTip("Aspect ratio and letterbox");
     aspectCrop_->setCropObjectName(objPrefix_ + ".crop.button");
     aspectCrop_->setCropAccessibleName("Letterbox");
     aspectCrop_->setCropToolTip("Letterbox to the selected aspect ratio (black bars)");
@@ -158,17 +158,17 @@ PlateCard_Qt::PlateCard_Qt(int id, gfcPlateGUI_Qt* external, QWidget* parent)
     // Icon-only toggles: Flip = vertical mirror, Flop = horizontal. accessibleName stays
     // "Flip"/"Flop" so AX titles and UI-test locators are unchanged.
     flipBtn_ = makeMirrorToggle(this, /*vertical=*/true,
-                                "Flip vertically (mirror top–bottom)");
+                                "Flip vertically (V flips the active plate)");
     flipBtn_->setObjectName(objPrefix_ + ".flip.button");
     flipBtn_->setAccessibleName("Flip");
     flopBtn_ = makeMirrorToggle(this, /*vertical=*/false,
-                                "Flop horizontally (mirror left–right)");
+                                "Flop horizontally (M flops the active plate)");
     flopBtn_->setObjectName(objPrefix_ + ".flop.button");
     flopBtn_->setAccessibleName("Flop");
 
     rgbaBtn_ = new QPushButton("RGB", this);
     rgbaBtn_->setCheckable(true);
-    rgbaBtn_->setToolTip("Cycle RGBA channel display (shortcuts r/g/b/a)");
+    rgbaBtn_->setToolTip("Channels shown. Click to cycle RGB, R, G, B");
     // Held at the "RGB" width so the button doesn't jitter as its label cycles RGB -> R -> G -> B.
     ui::useWidgetRect(rgbaBtn_);
     rgbaBtn_->ensurePolished();
@@ -179,15 +179,19 @@ PlateCard_Qt::PlateCard_Qt(int id, gfcPlateGUI_Qt* external, QWidget* parent)
     zoomSpin_ = makeSpin(this, 0.01,  100.0, 0.01, 1.0);
     zoomSpin_->setObjectName(objPrefix_ + ".zoom.spin");
     zoomSpin_->setAccessibleName("Zoom");
+    zoomSpin_->setToolTip("Zoom");
     panXSpin_ = makeSpin(this, -99999.0, 99999.0, 1.0, 0.0);
     panXSpin_->setObjectName(objPrefix_ + ".panx.spin");
     panXSpin_->setAccessibleName("Pan X");
+    panXSpin_->setToolTip("Horizontal pan, in pixels");
     panYSpin_ = makeSpin(this, -99999.0, 99999.0, 1.0, 0.0);
     panYSpin_->setObjectName(objPrefix_ + ".pany.spin");
     panYSpin_->setAccessibleName("Pan Y");
+    panYSpin_->setToolTip("Vertical pan, in pixels");
     rotSpin_  = makeSpin(this, -360.0,  360.0,  0.01, 0.0);
     rotSpin_->setObjectName(objPrefix_ + ".rotation.spin");
     rotSpin_->setAccessibleName("Rotation");
+    rotSpin_->setToolTip("Rotation, in degrees");
 
     // Transform button + popup (wide-short form): the face shows the zoom, the popup
     // holds Zoom/X/Y/Rot. The popup is parented to the card (Qt::Popup makes it its own
@@ -208,24 +212,30 @@ PlateCard_Qt::PlateCard_Qt(int id, gfcPlateGUI_Qt* external, QWidget* parent)
     lutBox_->setProperty(ui::kDensityElidedProperty, true);
     lutBox_->setObjectName(objPrefix_ + ".lut.combo");
     lutBox_->setAccessibleName("LUT");
+    lutBox_->setToolTip("LUT applied to this plate");
 
     // Color controls cap at 9.99; gamma/contrast/saturation are non-negative, exposure/
     // brightness bipolar.
     gammaSpin_      = makeSpin(this, 0.0,   9.99, 0.01, 1.0);
     gammaSpin_->setObjectName(objPrefix_ + ".gamma.spin");
     gammaSpin_->setAccessibleName("Gamma");
+    gammaSpin_->setToolTip("Gamma (hold W and drag in the viewport)");
     exposureSpin_   = makeSpin(this, -9.99, 9.99, 0.01, 0.0);
     exposureSpin_->setObjectName(objPrefix_ + ".exposure.spin");
     exposureSpin_->setAccessibleName("Exposure");
+    exposureSpin_->setToolTip("Exposure, in stops (hold E and drag in the viewport)");
     contrastSpin_   = makeSpin(this, 0.0,   9.99, 0.01, 1.0);
     contrastSpin_->setObjectName(objPrefix_ + ".contrast.spin");
     contrastSpin_->setAccessibleName("Contrast");
+    contrastSpin_->setToolTip("Contrast (hold D and drag in the viewport)");
     brightnessSpin_ = makeSpin(this, -9.99, 9.99, 0.01, 0.0);
     brightnessSpin_->setObjectName(objPrefix_ + ".brightness.spin");
     brightnessSpin_->setAccessibleName("Brightness");
+    brightnessSpin_->setToolTip("Brightness (hold Q and drag in the viewport)");
     saturationSpin_ = makeSpin(this, 0.0,   9.99, 0.01, 1.0);
     saturationSpin_->setObjectName(objPrefix_ + ".saturation.spin");
     saturationSpin_->setAccessibleName("Saturation");
+    saturationSpin_->setToolTip("Saturation (hold S and drag in the viewport)");
 
     // Top-level layout: one swappable content_ child built by rebuildContent(), so the
     // wide-short and narrow-tall forms share one code path (controls are reparented).

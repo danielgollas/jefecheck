@@ -156,7 +156,9 @@ private:
     // Shared.
     QPushButton* disconnectBtn_ = nullptr;
     QLabel*      statusLabel_ = nullptr;
-    QLabel*      statusDot_ = nullptr;     // colored ● reflecting connection state
+    QLabel*      statusDot_ = nullptr;     // painted disc reflecting connection state
+    QVBoxLayout* outerLayout_ = nullptr;   // spacer then session splitter last; stretch swapped per state
+    int          sessionStretchShown_ = -1; // last inSession the stretch was set for
 
     // Contextual sections: connect forms show when disconnected, the session
     // (participants + chat) shows when connected. Toggled in refreshConnectionState.
@@ -218,6 +220,7 @@ private:
     QLabel*      errorLabel_ = nullptr;
     QScrollArea* chatScroll_ = nullptr;    // replaces chatLogView_
     QWidget*     chatContent_ = nullptr;   // scroll content
+    QLabel*      chatEmpty_ = nullptr;     // "No messages yet" until the first chat line
     QVBoxLayout* chatLayout_ = nullptr;    // top-packed; bubbles appended here
     QGroupBox*   chatLogBox_ = nullptr;    // unused (chat is always-visible bubbles now)
     QTextEdit*   netLogView_ = nullptr;    // collapsible connection/handshake log

@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Notes dock: lists the revisions and notes on the active plate's footage,
+// Notes dock: lists the rounds and notes on the active plate's footage,
 // with a tool/colour/size picker, click-to-jump-to-frame and a Lock/Unlock Round toggle.
 // MUST NOT include rendering-chain headers (gfcreview.h, gfcnote.h, ...); go
 // through the jefe::qt::* bridge accessors. See developer_notes.md §1.
 #ifndef JEFECHECK_QT_NOTES_PANEL_H
 #define JEFECHECK_QT_NOTES_PANEL_H
 
+#include <QTreeWidget>
 #include <QWidget>
+
+#include "EmptyHintView_qt.h"
 
 class QLabel;
 class QPushButton;
 class QSpinBox;
 class QToolButton;
-class QTreeWidget;
 class QTreeWidgetItem;
 
 class NotesPanel_Qt : public QWidget {
@@ -28,11 +30,14 @@ signals:
     void viewportRepaintRequested();
 
 public slots:
-    // Rebuilds the revision/note tree for the currently active plate.
+    // Rebuilds the round/note tree for the currently active plate.
     // Connected to GlViewport_Qt::plateStateChanged (active-plate switch)
     // and invoked after pumpNetwork() applies an inbound note-sync event --
     // the same two triggers FXParamPanel_Qt::refresh() responds to.
     void refresh();
+
+protected:
+    bool eventFilter(QObject* obj, QEvent* ev) override;   // Delete removes the selected note
 
 private slots:
     void onColorButtonClicked();
@@ -54,7 +59,7 @@ private:
     QToolButton* toolText_ = nullptr;
     QPushButton* colorButton_ = nullptr;
     QSpinBox* sizeSpin_ = nullptr;
-    QTreeWidget* tree_ = nullptr;
+    jefe::qt::ui::EmptyHintView<QTreeWidget>* tree_ = nullptr;
     QPushButton* lockButton_ = nullptr;
     QPushButton* removeButton_ = nullptr;
 };

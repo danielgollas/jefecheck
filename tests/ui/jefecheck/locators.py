@@ -126,7 +126,29 @@ DOCK_FXPARAMS = "dock.fxparams"
 FXPARAMS_PANEL = "fxparams.panel"
 FXPARAMS_STATUS = "fxparams.status.label"
 FXPARAMS_ADD = "fxparams.addfx.button"
+FXPARAMS_ADD_MENU = "fxparams.addfx.menu"
 FXPARAMS_LIST = "fxparams.list"
+
+# Per-FX card roles (combine with fx(n, ...)).
+FX_CARD = "card"
+FX_HEADER = "header"
+FX_COLLAPSE = "collapse.button"
+FX_HANDLE = "handle"
+FX_NAME = "name"
+FX_ACTIVE = "active.check"
+FX_REMOVE = "remove.button"
+FX_BODY = "body"
+
+
+def fx(index: int, role: str) -> str:
+    """Build a per-FX-card locator: fx(0, 'name') -> 'fxparams.fx0.name'."""
+    return f"fxparams.fx{index}.{role}"
+
+
+def fx_param(index: int, var_name: str, role: str) -> str:
+    """Build a per-parameter locator:
+    fx_param(0, 'Brightness', 'field') -> 'fxparams.fx0.param.Brightness.field'."""
+    return f"fxparams.fx{index}.param.{var_name}.{role}"
 
 # Remote sessions dialog (modal File → Remote Session…)
 DIALOG_REMOTE = "dialog.remote"
@@ -144,15 +166,14 @@ REMOTE_DISCONNECT = "remote.disconnect.button"
 REMOTE_STATUS = "remote.status.label"
 
 # Playlist dock (PlaylistPanel_Qt). Button leaves follow playlist.button.*; per-card leaves are templated by item index i:
-#   playlist.card.<i> (card), .name, .chevron (expand/collapse), .remove
+#   playlist.card.<i> (card), .handle (drag to reorder), .index, .name, .chevron (expand/collapse), .remove
+# Clear asks first: QMessageBox playlist.clear.confirm with .clear / .cancel (Cancel is the default).
 DOCK_PLAYLIST           = "dock.playlist"
 PLAYLIST_PANEL          = "playlist.panel"
 PLAYLIST_LIST           = "playlist.list"
 PLAYLIST_ADD_CURRENT    = "playlist.button.addcurrent"
 PLAYLIST_ADD_FILES      = "playlist.button.addfiles"
 PLAYLIST_REMOVE         = "playlist.button.remove"
-PLAYLIST_UP             = "playlist.button.up"
-PLAYLIST_DOWN           = "playlist.button.down"
 PLAYLIST_CLEAR          = "playlist.button.clear"
 PLAYLIST_LOAD           = "playlist.button.load"
 PLAYLIST_SAVE           = "playlist.button.save"
@@ -163,6 +184,7 @@ PLAYLIST_LOOP           = "playlist.check.loop"
 PLAYLIST_SCALEOVERRIDE  = "playlist.check.scaleoverride"
 PLAYLIST_SCALECOMBO     = "playlist.combo.scale"
 PLAYLIST_STATUS         = "playlist.status.label"
+PLAYLIST_CLEAR_CONFIRM  = "playlist.clear.confirm"
 
 # Render dialog (quadrant/format/range/scale/path/prefix)
 DIALOG_RENDER = "dialog.render"

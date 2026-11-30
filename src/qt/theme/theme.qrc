@@ -1,5 +1,17 @@
 <RCC>
   <qresource prefix="/theme">
     <file>jefecheck_dark.qss</file>
+    <file>chevron-down.png</file>
+    <file>chevron-down@2x.png</file>
+    <file>chevron-down-disabled.png</file>
+    <file>chevron-down-disabled@2x.png</file>
+    <file>spin-up.png</file>
+    <file>spin-up@2x.png</file>
+    <file>spin-up-disabled.png</file>
+    <file>spin-up-disabled@2x.png</file>
+    <file>spin-down.png</file>
+    <file>spin-down@2x.png</file>
+    <file>spin-down-disabled.png</file>
+    <file>spin-down-disabled@2x.png</file>
   </qresource>
 </RCC>

@@ -29,6 +29,14 @@ int decimalsForStep(float step);
 // Accent colour for a parameter that differs from its default.
 inline constexpr const char* kFXModifiedColor = "#d4771e";
 
+// Borderless 24 px tool button for FX rows and card headers (power, collapse, remove,
+// reset): no box at rest, the theme's hover fill on hover, the accent border on focus.
+inline constexpr const char* kFXBareToolStyle =
+    "QToolButton, QToolButton:checked, QToolButton:pressed {"
+    " padding: 0; background: transparent; border: 1px solid transparent; border-radius: 4px; }"
+    " QToolButton:hover { background: #333333; border-color: #3d3d3d; }"
+    " QToolButton:focus { border-color: #a8631f; }";
+
 }  // namespace jefe::qt
 
 struct FXEditorSpec {

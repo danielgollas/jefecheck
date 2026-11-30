@@ -188,7 +188,11 @@ MainWindow_Qt::MainWindow_Qt(QWidget* parent) : QMainWindow(parent) {
     renderBridge_ = std::make_unique<jefe::qt::RenderBridge_Qt>();
     viewport_->setListener(renderBridge_.get());
 
-    statusBar()->showMessage("Drop an image onto the viewport to load it.");
+    // First-run hint: the two ways in, with the platform's own shortcut text (Cmd on macOS).
+    statusBar()->showMessage(
+        tr("Drop images onto the viewport, or press %1 to load a file and %2 for the Load Sequence Manager.")
+            .arg(QKeySequence(Qt::CTRL | Qt::Key_O).toString(QKeySequence::NativeText),
+                 QKeySequence(Qt::CTRL | Qt::Key_L).toString(QKeySequence::NativeText)));
 
     // Apply persisted engine load defaults (texture bit depth, OIIO decode filter) at startup;
     // glad-free (developer_notes.md §1).
@@ -509,6 +513,7 @@ void MainWindow_Qt::buildMenuBar() {
     reg.bindRun("file.open-session", [this]() { doOpenSession(); });
     recentMenu_ = fileMenu->addMenu(tr("Recent Sessions"));
     recentMenu_->setObjectName("menu.file.recent");
+    recentMenu_->setToolTipsVisible(true);   // each item's tooltip is its full path
 
     // Playlist open + recent list, parallel to the Session pair above.
     fileMenu->addSeparator();
@@ -516,6 +521,7 @@ void MainWindow_Qt::buildMenuBar() {
         ->setObjectName("menu.file.openplaylist");
     recentPlaylistMenu_ = fileMenu->addMenu(tr("Recent Playlists"));
     recentPlaylistMenu_->setObjectName("menu.file.recentplaylists");
+    recentPlaylistMenu_->setToolTipsVisible(true);
 
     // Attach the active frame's notes to a copy of its EXR.
     fileMenu->addSeparator();
@@ -1223,7 +1229,7 @@ void MainWindow_Qt::rebuildRecentSessionsMenu() {
         a->setToolTip(p);
         connect(a, &QAction::triggered, this, [this, p]() { openSessionPath(p); });
     }
-    if (!any) recentMenu_->addAction(tr("(none)"))->setEnabled(false);
+    if (!any) recentMenu_->addAction(tr("No Recent Sessions"))->setEnabled(false);
 }
 
 void MainWindow_Qt::rebuildRecentPlaylistsMenu() {
@@ -1239,7 +1245,7 @@ void MainWindow_Qt::rebuildRecentPlaylistsMenu() {
         a->setToolTip(p);
         connect(a, &QAction::triggered, this, [this, p]() { openPlaylistPath(p); });
     }
-    if (!any) recentPlaylistMenu_->addAction(tr("(none)"))->setEnabled(false);
+    if (!any) recentPlaylistMenu_->addAction(tr("No Recent Playlists"))->setEnabled(false);
 }
 
 void MainWindow_Qt::openPlaylistPath(const QString& path) {
@@ -5607,7 +5613,7 @@ void MainWindow_Qt::autoloadStep() {
 }
 
 // Surfaces whose owning plan has not landed yet: violations print but never fail the run.
-static const QStringList kDensityDeferred = {"dock.remote"};
+static const QStringList kDensityDeferred = {};
 
 QMessageBox* MainWindow_Qt::makeAboutBox() {
     auto* box = new QMessageBox(this);
@@ -5615,19 +5621,22 @@ QMessageBox* MainWindow_Qt::makeAboutBox() {
     box->setObjectName("dialog.about");
     box->setTextFormat(Qt::RichText);
     box->setIconPixmap(windowIcon().pixmap(64, 64));
-    box->setText(tr("<h3>JefeCheck %1</h3>"
-                   "<p>Professional video frame review and color correction.</p>"
-                   "<p>By Daniel Gollas &lt;gollas@jefecorp.com&gt;<br>"
-                   "Originally written 2006-2014, modernized 2026 for "
-                   "open-source release under GPL v2 or later.</p>"
-                   "<p><a href='https://github.com/danielgollas/jefecheck'>"
-                   "github.com/danielgollas/jefecheck</a></p>"
-                   "<p style='font-size:small;color:gray'>Built %2 %3</p>")
-                // Hardcoded copy of JEFE_VERSION (gfcStructures.h pulls glad, which can't share a TU with QtGui on macOS);
-                // keep in sync with that define and CMakeLists.txt's project() VERSION.
-                .arg(QStringLiteral("2.0.0"))
-                .arg(QStringLiteral(__DATE__))
-                .arg(QStringLiteral(__TIME__)));
+    // Only the name and version go in the main text: macOS sets a message box's main
+    // text in bold, which made the whole paragraph bold. The rest is the regular-weight
+    // informative text.
+    // Hardcoded copy of JEFE_VERSION (gfcStructures.h pulls glad, which can't share a TU with QtGui on macOS);
+    // keep in sync with that define and CMakeLists.txt's project() VERSION.
+    box->setText(tr("JefeCheck %1").arg(QStringLiteral("2.0.0")));
+    box->setInformativeText(
+        tr("<p>Frame review, playback and color correction for film and TV.</p>"
+           "<p>By Daniel Gollas<br>"
+           "Written 2006 to 2014, released as open source in 2026 under the "
+           "GNU GPL, version 2 or later.</p>"
+           "<p><a href='https://github.com/danielgollas/jefecheck'>"
+           "github.com/danielgollas/jefecheck</a></p>"
+           "<p style='color:#a0a0a0'>Built %1 %2</p>")
+            .arg(QStringLiteral(__DATE__))
+            .arg(QStringLiteral(__TIME__)));
     return box;
 }
 
@@ -5880,6 +5889,28 @@ int MainWindow_Qt::runHeadlessUiDensityTest(const QString& outDir) {
             }
         }
     }
+    // Remote dock in its two sample states (--ui-preview): the host's lobby with
+    // Admit/Deny rows and the joiner's waiting card, left-docked at its minimum.
+    if (remoteDock_ && remoteDialog_) {
+        for (auto* d : docks) d->hide();
+        for (const bool knocking : {false, true}) {
+            remoteDock_->setFloating(false);
+            addDockWidget(Qt::LeftDockWidgetArea, remoteDock_);
+            showRemoteUiPreview(knocking);
+            remoteDialog_->refreshConnectionState();   // the preview's state hides the connect forms
+            settle();
+            const int minW = std::max(remoteDock_->minimumWidth(), remoteDock_->widget()->minimumSizeHint().width());
+            resizeDocks({remoteDock_}, {minW}, Qt::Horizontal);
+            settle();
+            const QString state = knocking ? "knock" : "lobby";
+            record("dock.remote", QString("dock.remote %1 Left %2").arg(state).arg(remoteDock_->width()),
+                   remoteDock_->widget(), QString("dock.remote-%1-Left-%2").arg(state).arg(remoteDock_->width()),
+                   remoteDock_);
+            remoteDialog_->clearUiPreview();
+            remoteDialog_->refreshConnectionState();
+        }
+        remoteDock_->hide();
+    }
     for (auto* d : docks) d->setVisible(wasVisible.value(d));
     // Take the seed item back out and restore the card view.
     if (int(jefe::qt::getPlaylistItemNames().size()) == playlistBefore + 1)
@@ -5981,6 +6012,13 @@ int MainWindow_Qt::runHeadlessUiDensityTest(const QString& outDir) {
         QMessageBox* about = makeAboutBox();
         checkDialog("dlg.about", about);
         delete about;
+    }
+    {
+        // Export Review Package, idle (no export runs; the gather callback is never called).
+        ReviewPackageDialog_Qt dlg(
+            [](const QString&, bool, jefe::qt::package::ExportInput&, QString*) { return false; },
+            qint64(4) * 1024 * 1024 * 1024, this);
+        checkDialog("dlg.package", &dlg);
     }
 
     if (failures == 0) printf("UI-DENSITY RESULT PASS\n");

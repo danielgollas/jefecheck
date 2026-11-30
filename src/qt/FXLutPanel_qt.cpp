@@ -11,6 +11,7 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QHBoxLayout>
+#include <QFontMetrics>
 #include <QHeaderView>
 #include <QLabel>
 #include <QListWidget>
@@ -26,6 +27,8 @@
 #include <QVBoxLayout>
 
 namespace {
+const char* const kDropHint = "Drop .cube, .cub or .lut files here to load them.";
+
 // Roles for sortable/lookup data carried on each LUT row.
 constexpr int kGuiIndexRole = Qt::UserRole;       // panel gui index (col 0)
 constexpr int kSortIntRole  = Qt::UserRole + 1;    // numeric sort key per column
@@ -60,12 +63,19 @@ LUTPanel_Qt::LUTPanel_Qt(QWidget* parent) : QWidget(parent) {
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     table_->setAlternatingRowColors(true);
     table_->setSortingEnabled(true);
-    // Name stretches but never collapses: every section is at least 80 px, the
-    // numeric columns size to content, and the view scrolls only for Size/Depth.
-    table_->header()->setMinimumSectionSize(80);
-    table_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    for (int c = 1; c < 4; ++c) table_->header()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
+    // The numeric columns size to their content and Name takes the rest, never under
+    // kNameMinW (fitNameColumn). A global 80 px section minimum made Type/Size/Depth
+    // 80 px each, which cut the names to a few letters in a 240-360 px dock.
+    table_->header()->setMinimumSectionSize(jefe::qt::ui::kControlH + jefe::qt::ui::kGapGroup);
+    table_->header()->setSectionResizeMode(0, QHeaderView::Interactive);
+    // Fixed, sized from the text in fitNameColumn: the macOS header hint pads every
+    // section to about 80 px, which ResizeToContents honoured.
+    for (int c = 1; c < 4; ++c) table_->header()->setSectionResizeMode(c, QHeaderView::Fixed);
     table_->header()->setStretchLastSection(false);
+    table_->viewport()->installEventFilter(this);
+    connect(table_->header(), &QHeaderView::sectionResized, this, [this](int logical, int, int) {
+        if (logical != 0) fitNameColumn();
+    });
     // Double-click is "apply"; matches the FLTK LUT browser's UX.
     connect(table_, &QTreeWidget::itemDoubleClicked,
             this, [this](QTreeWidgetItem*, int) { applySelected(); });
@@ -74,19 +84,21 @@ LUTPanel_Qt::LUTPanel_Qt(QWidget* parent) : QWidget(parent) {
                                      "Apply to active plate", this);
     applyBtn->setObjectName("lut.apply.button");
     applyBtn->setAccessibleName("Apply LUT to active plate");
-    applyBtn->setToolTip("Apply the selected LUT to the active plate (or double-click it)");
+    applyBtn->setToolTip("Apply the selected LUT to the active plate (or double-click the LUT)");
+    applyBtn->setEnabled(false);   // until a row is selected
+    applyBtn_ = applyBtn;
     jefe::qt::ui::useWidgetRect(applyBtn);   // shares a flow line with an icon button
     connect(applyBtn, &QPushButton::clicked, this, [this]() { applySelected(); });
 
     // Icon-only beside the panel's main action (Apply keeps its label). The accessible
     // name stays "Refresh LUT list": UI tests assert it as the AX title.
     auto* refreshBtn = jefe::qticons::makeIconButton(this, jefe::qticons::refresh(),
-        "Refresh — rescan the LUT folders and rebuild the list", "Refresh LUT list");
+        "Rescan the LUT folders and rebuild the list", "Refresh LUT list");
     refreshBtn->setObjectName("lut.refresh.button");
     connect(refreshBtn, &QPushButton::clicked, this, &LUTPanel_Qt::refreshList);
 
-    status_ = new QLabel("Drop .lut / .cube / .cub files here to load.", this);
-    status_->setStyleSheet("color: #888; font-style: italic;");
+    status_ = new QLabel(kDropHint, this);
+    status_->setStyleSheet("color: #888;");
     status_->setWordWrap(true);
     status_->setObjectName("lut.status.label");
     status_->setAccessibleName("LUT status");
@@ -100,6 +112,7 @@ LUTPanel_Qt::LUTPanel_Qt(QWidget* parent) : QWidget(parent) {
     previewToggle_->setChecked(true);
     previewToggle_->setObjectName("lut.preview.toggle");
     previewToggle_->setAccessibleName("Show LUT preview");
+    previewToggle_->setToolTip("Show the selected LUT's curve or cube below the list");
 
     preview_ = new LUTPreview_Qt(this);
 
@@ -156,8 +169,10 @@ LUTPanel_Qt::LUTPanel_Qt(QWidget* parent) : QWidget(parent) {
         if (on) updatePreview();
     });
     connect(table_, &QTreeWidget::itemSelectionChanged, this, [this]() {
+        if (applyBtn_) applyBtn_->setEnabled(selectedGuiIndex() >= 0);
         updatePreview();
     });
+    if (applyBtn_) applyBtn_->setEnabled(selectedGuiIndex() >= 0);
     updatePreview();
 }
 
@@ -176,19 +191,61 @@ void LUTPanel_Qt::updateContentMinHeight() {
     // Width the splitter gets, less a scrollbar's extent so the answer holds when one appears.
     const int sb = scroll_->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, scroll_);
     const int w = std::max(0, scroll_->viewport()->width() - sb);
-    const int bh = browserL_->minimumHeightForWidth(w);
+    const bool beside = splitter_->orientation() == Qt::Horizontal;
+    // Side by side the browser pane gets its splitter share of the width, not all of it.
+    const int bw = beside ? (browser_->width() > 0 ? browser_->width() : w / 2) : w;
+    const int bh = browserL_->minimumHeightForWidth(bw);
     if (browser_->minimumHeight() != bh) browser_->setMinimumHeight(bh);   // the pane's own floor
     int h = bh;
-    if (preview_->isVisibleTo(this)) h += splitter_->handleWidth() + preview_->minimumSizeHint().height();
+    if (preview_->isVisibleTo(this)) {
+        const int ph = preview_->minimumSizeHint().height();
+        h = beside ? std::max(bh, ph) : bh + splitter_->handleWidth() + ph;
+    }
     if (splitter_->minimumHeight() != h) splitter_->setMinimumHeight(h);
 }
 
 void LUTPanel_Qt::resizeEvent(QResizeEvent* e) {
     QWidget::resizeEvent(e);
+    // A wide, short dock (bottom) puts the preview beside the list instead of under it,
+    // where it had a sliver of the height. Hysteresis: beside past 2.5:1, back under 1.8:1,
+    // and never beside under kBesideMinW.
+    if (splitter_) {
+        const int w = width(), h = std::max(1, height());
+        const bool beside = splitter_->orientation() == Qt::Horizontal;
+        bool want = beside;
+        if (w < kBesideMinW) want = false;
+        else if (w * 10 > h * 25) want = true;
+        else if (w * 10 < h * 18) want = false;
+        if (want != beside) {
+            splitter_->setOrientation(want ? Qt::Horizontal : Qt::Vertical);
+            if (want) splitter_->setSizes({w * 2 / 5, w * 3 / 5});
+            else splitter_->setSizes({h / 3, h * 2 / 3});
+            lastContentWidth_ = -1;   // the browser's width changed: recompute the floor
+        }
+    }
     if (width() != lastContentWidth_) {
         lastContentWidth_ = width();
         updateContentMinHeight();
     }
+}
+
+void LUTPanel_Qt::fitNameColumn() {
+    if (!table_) return;
+    QHeaderView* h = table_->header();
+    // Numeric columns: the widest of the header text and the cells, plus the header's
+    // 8 px side padding and 4 px of air. Only written when the width changes.
+    const QFontMetrics hfm(h->font()), cfm(table_->font());
+    int others = 0;
+    for (int c = 1; c < h->count(); ++c) {
+        int w = hfm.horizontalAdvance(table_->headerItem()->text(c));
+        for (int r = 0; r < table_->topLevelItemCount(); ++r)
+            w = std::max(w, cfm.horizontalAdvance(table_->topLevelItem(r)->text(c)));
+        w += 2 * jefe::qt::ui::kGap + jefe::qt::ui::kGapTight;
+        if (h->sectionSize(c) != w) h->resizeSection(c, w);
+        others += w;
+    }
+    const int w = std::max(kNameMinW, table_->viewport()->width() - others);
+    if (h->sectionSize(0) != w) h->resizeSection(0, w);
 }
 
 bool LUTPanel_Qt::eventFilter(QObject* watched, QEvent* e) {
@@ -196,6 +253,7 @@ bool LUTPanel_Qt::eventFilter(QObject* watched, QEvent* e) {
     if (watched == preview_ && (e->type() == QEvent::Resize || e->type() == QEvent::Show ||
                                 e->type() == QEvent::Hide))
         updateContentMinHeight();
+    if (table_ && watched == table_->viewport() && e->type() == QEvent::Resize) fitNameColumn();
     return QWidget::eventFilter(watched, e);
 }
 
@@ -225,6 +283,7 @@ void LUTPanel_Qt::refreshList() {
         it->setData(3, kSortIntRole, s.toBits);
     }
     table_->setSortingEnabled(wasSorting);
+    fitNameColumn();
 
     // Pre-select the LUT currently on the active plate so the user sees
     // what's applied. Match by the stored gui index (row order may be sorted).
@@ -251,9 +310,10 @@ void LUTPanel_Qt::applySelected() {
     jefe::qt::applyLUTToActivePlate(idx);
     if (status_) {
         const auto items = table_->selectedItems();
-        status_->setText(!items.isEmpty()
-            ? QString("Applied: %1").arg(items.first()->text(0))
-            : QString("LUT cleared"));
+        // Row 0 is "(No LUT)": applying it takes the LUT off the plate.
+        status_->setText(idx == 0 || items.isEmpty()
+            ? QString("LUT removed from the active plate")
+            : QString("Applied %1 to the active plate").arg(items.first()->text(0)));
     }
 }
 
@@ -270,9 +330,10 @@ void LUTPanel_Qt::dropEvent(QDropEvent* e) {
         e->ignore();
         return;
     }
-    int loaded = 0;
+    int loaded = 0, tried = 0;
     for (const QUrl& u : e->mimeData()->urls()) {
         if (!u.isLocalFile()) continue;
+        ++tried;
         if (jefe::qt::loadLUTFile(u.toLocalFile().toStdString())) {
             ++loaded;
         }
@@ -280,8 +341,17 @@ void LUTPanel_Qt::dropEvent(QDropEvent* e) {
     if (loaded > 0) {
         refreshList();
         if (status_) {
-            status_->setText(QString("Loaded %1 LUT file(s)").arg(loaded));
+            const int failed = tried - loaded;
+            QString msg = loaded == 1 ? QString("Loaded 1 LUT") : QString("Loaded %1 LUTs").arg(loaded);
+            if (failed > 0)
+                msg += failed == 1 ? QString("; 1 file was not a LUT this panel reads")
+                                   : QString("; %1 files were not LUTs this panel reads").arg(failed);
+            status_->setText(msg);
         }
+    } else if (status_ && tried > 0) {
+        // Say what failed and what does load, instead of leaving the drop unanswered.
+        status_->setText(tried == 1 ? QString("That file is not a LUT this panel reads. %1").arg(kDropHint)
+                                    : QString("None of those files is a LUT this panel reads. %1").arg(kDropHint));
     }
     e->acceptProposedAction();
 }

@@ -26,10 +26,12 @@
 #include <QSettings>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QStyle>
 #include <QUrl>
 #include <QVBoxLayout>
 #include "UiMetrics_qt.h"
 
+#include <algorithm>
 #include <type_traits>
 #include <utility>
 
@@ -79,11 +81,18 @@ VideoEncoder_Qt::Codec codecForFormat(int idx) {
 
 constexpr const char* kRenderDirSettingKey = "Render/lastDir";
 
+// Shown when a video format is picked and no FFmpeg was found. There is no
+// Preferences field for it: the encoder looks at JEFECHECK_FFMPEG, the
+// Render/ffmpegPath setting, the copy bundled with the app, then PATH.
+QString ffmpegMissingText() {
+    return QStringLiteral("FFmpeg not found. Set JEFECHECK_FFMPEG to its path, or put ffmpeg on your PATH.");
+}
+
 // Wrap a success message as a clickable link (href is a sentinel; the
 // dialog opens lastOutputDir_ on linkActivated).
 QString folderLink(const QString& message) {
-    return QString("<a href=\"#open\" style=\"color:#6db3f2; "
-                   "text-decoration:none;\">%1 — Show in folder ↗</a>")
+    // The link colour is the palette's (the theme's light accent, set in applyDarkTheme).
+    return QString("%1. <a href=\"#open\" style=\"text-decoration:none;\">Show in folder</a>")
         .arg(message.toHtmlEscaped());
 }
 
@@ -95,14 +104,22 @@ RenderDialog_Qt::RenderDialog_Qt(QWidget* parent) : QDialog(parent) {
     setModal(true);
     resize(560, 480);
 
+    // Same form look as Preferences: left-aligned labels without colons, 12 px between
+    // the label and field columns, and text fields that take the spare width.
     auto* form = new QFormLayout();
-    form->setLabelAlignment(Qt::AlignRight);
+    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
+    form->setHorizontalSpacing(jefe::qt::ui::kGapGroup);
+    form->setVerticalSpacing(jefe::qt::ui::kGap);
+    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
 
     // Quadrant — 4 plates available.
     quadrantCombo_ = new QComboBox(this);
     quadrantCombo_->setObjectName("dialog.render.quadrant.combo");
     quadrantCombo_->addItems({"Plate 1", "Plate 2", "Plate 3", "Plate 4"});
-    form->addRow("Quadrant:", quadrantCombo_);
+    quadrantCombo_->setAccessibleName("Plate");
+    quadrantCombo_->setToolTip("The plate to render, with its color correction, LUT and FX");
+    form->addRow("Plate", quadrantCombo_);
 
     // Format.
     formatCombo_ = new QComboBox(this);
@@ -113,9 +130,11 @@ RenderDialog_Qt::RenderDialog_Qt(QWidget* parent) : QDialog(parent) {
     const bool ffmpegOk = VideoEncoder_Qt::available();
     for (const auto& v : kVideoFormats) {
         formatCombo_->addItem(ffmpegOk ? v.label
-                                       : QString("%1 — ffmpeg not found").arg(v.label));
+                                       : QString("%1 (FFmpeg not found)").arg(v.label));
     }
-    form->addRow("Format:", formatCombo_);
+    formatCombo_->setAccessibleName("Format");
+    formatCombo_->setToolTip("Still image sequence or video file");
+    form->addRow("Format", formatCombo_);
 
     // Format-specific quality controls, one page per format index.
     qualityStack_ = new QStackedWidget(this);
@@ -130,16 +149,22 @@ RenderDialog_Qt::RenderDialog_Qt(QWidget* parent) : QDialog(parent) {
         jpegQualitySpin_->setObjectName("dialog.render.jpegquality.spin");
         jpegQualitySpin_->setRange(0, 100);
         jpegQualitySpin_->setValue(95);
+        jpegQualitySpin_->setAccessibleName("JPEG quality");
+        jpegQualitySpin_->setToolTip("JPEG quality: 0 is smallest, 100 is best");
         jpegProgressiveCheck_ = new QCheckBox("Progressive", jpegPage);
         jpegProgressiveCheck_->setObjectName("dialog.render.jpegprogressive.check");
         jefe::qt::ui::useWidgetRect(jpegProgressiveCheck_);   // native checkbox layout rect is narrower than its paint
         jpegSubsamplingCombo_ = new QComboBox(jpegPage);
         jpegSubsamplingCombo_->setObjectName("dialog.render.jpegsubsampling.combo");
         jpegSubsamplingCombo_->addItems({"4:4:4", "4:2:2", "4:2:0"});  // 0/1/2
+        jpegSubsamplingCombo_->setAccessibleName("Chroma subsampling");
+        jpegSubsamplingCombo_->setToolTip("Chroma subsampling: 4:4:4 keeps full color detail");
+        jpegProgressiveCheck_->setToolTip("Progressive: the image loads coarse-to-fine in viewers");
+        l->addWidget(new QLabel("Quality", jpegPage));
         l->addWidget(jpegQualitySpin_);
-        l->addWidget(jpegProgressiveCheck_);
-        l->addWidget(new QLabel("Chroma:", jpegPage));
+        l->addWidget(new QLabel("Chroma", jpegPage));
         l->addWidget(jpegSubsamplingCombo_);
+        l->addWidget(jpegProgressiveCheck_);
         l->addStretch(1);
         qualityStack_->insertWidget(0, jpegPage);
     }
@@ -158,9 +183,11 @@ RenderDialog_Qt::RenderDialog_Qt(QWidget* parent) : QDialog(parent) {
         exrCompCombo_->addItems({"None", "RLE", "ZIPS", "ZIP", "PIZ",
                                  "PXR24", "B44", "B44A", "DWAA", "DWAB"});
         exrCompCombo_->setCurrentIndex(3);  // ZIP
-        l->addWidget(new QLabel("Depth:", exrRow));
+        exrDepthCombo_->setAccessibleName("EXR depth");
+        exrCompCombo_->setAccessibleName("EXR compression");
+        l->addWidget(new QLabel("Depth", exrRow));
         l->addWidget(exrDepthCombo_);
-        l->addWidget(new QLabel("Compression:", exrRow));
+        l->addWidget(new QLabel("Compression", exrRow));
         l->addWidget(exrCompCombo_);
         l->addStretch(1);
         qualityStack_->insertWidget(1, exrRow);
@@ -177,17 +204,22 @@ RenderDialog_Qt::RenderDialog_Qt(QWidget* parent) : QDialog(parent) {
         tiffBitDepthCombo_ = new QComboBox(tiffPage);
         tiffBitDepthCombo_->setObjectName("dialog.render.tiffbitdepth.combo");
         tiffBitDepthCombo_->addItems({"8-bit", "16-bit"});
-        l->addWidget(new QLabel("Compression:", tiffPage));
+        tiffCompCombo_->setAccessibleName("TIFF compression");
+        tiffBitDepthCombo_->setAccessibleName("TIFF depth");
+        l->addWidget(new QLabel("Compression", tiffPage));
         l->addWidget(tiffCompCombo_);
-        l->addWidget(new QLabel("Depth:", tiffPage));
+        l->addWidget(new QLabel("Depth", tiffPage));
         l->addWidget(tiffBitDepthCombo_);
         l->addStretch(1);
         qualityStack_->insertWidget(2, tiffPage);
     }
 
     // 3 — TGA, 4 — BMP: no options.
-    qualityStack_->insertWidget(3, new QLabel("(no options)", this));
-    qualityStack_->insertWidget(4, new QLabel("(no options)", this));
+    for (int page : {3, 4}) {
+        auto* none = new QLabel("No options for this format", this);
+        none->setProperty("tone", "hint");
+        qualityStack_->insertWidget(page, none);
+    }
 
     // 5 — PNG: zlib compression level + bit depth.
     {
@@ -201,9 +233,12 @@ RenderDialog_Qt::RenderDialog_Qt(QWidget* parent) : QDialog(parent) {
         pngBitDepthCombo_ = new QComboBox(pngPage);
         pngBitDepthCombo_->setObjectName("dialog.render.pngbitdepth.combo");
         pngBitDepthCombo_->addItems({"8-bit", "16-bit"});
-        l->addWidget(new QLabel("Compression (0–9):", pngPage));
+        pngLevelSpin_->setAccessibleName("PNG compression level");
+        pngLevelSpin_->setToolTip("PNG compression: 0 is fastest, 9 is smallest. The image is the same at every level.");
+        pngBitDepthCombo_->setAccessibleName("PNG depth");
+        l->addWidget(new QLabel("Compression", pngPage));
         l->addWidget(pngLevelSpin_);
-        l->addWidget(new QLabel("Depth:", pngPage));
+        l->addWidget(new QLabel("Depth", pngPage));
         l->addWidget(pngBitDepthCombo_);
         l->addStretch(1);
         qualityStack_->insertWidget(5, pngPage);
@@ -212,55 +247,92 @@ RenderDialog_Qt::RenderDialog_Qt(QWidget* parent) : QDialog(parent) {
     // 6 — Video (shared by all video codecs): fps + quality. The format combo
     // picks the codec; updateQualityPage() maps every video format to this page.
     {
+        // Two rows: frame rate and encoder preset, then rate control with the one
+        // value field that applies (quality or bitrate; the other is hidden).
         auto* vpage = new QWidget(this);
-        auto* l = new QHBoxLayout(vpage);
+        auto* rows = new QVBoxLayout(vpage);
+        rows->setContentsMargins(0, 0, 0, 0);
+        rows->setSpacing(jefe::qt::ui::kGap);
+        auto* l = new QHBoxLayout();
         jefe::qt::ui::applyRowMetrics(l, jefe::qt::ui::kGap);
+        auto* l2 = new QHBoxLayout();
+        jefe::qt::ui::applyRowMetrics(l2, jefe::qt::ui::kGap);
+        rows->addLayout(l);
+        rows->addLayout(l2);
         videoFpsSpin_ = new QSpinBox(vpage);
         videoFpsSpin_->setObjectName("dialog.render.videofps.spin");
         videoFpsSpin_->setRange(1, 120);
         videoFpsSpin_->setValue(24);
+        videoFpsSpin_->setSuffix(" fps");
+        videoFpsSpin_->setAccessibleName("Frame rate");
         videoQualitySpin_ = new QSpinBox(vpage);
         videoQualitySpin_->setObjectName("dialog.render.videoquality.spin");
         videoQualitySpin_->setRange(0, 100);
         videoQualitySpin_->setValue(80);
+        videoQualitySpin_->setAccessibleName("Video quality");
+        videoQualitySpin_->setToolTip("Quality: 0 is smallest, 100 is best. The file size varies with the picture.");
         videoBitrateModeCombo_ = new QComboBox(vpage);
         videoBitrateModeCombo_->setObjectName("dialog.render.videobitratemode.combo");
         videoBitrateModeCombo_->addItems({"Quality", "Bitrate"});
+        videoBitrateModeCombo_->setAccessibleName("Rate control");
+        videoBitrateModeCombo_->setToolTip("Rate control: a constant quality, or a target bitrate for a predictable file size");
         videoBitrateSpin_ = new QSpinBox(vpage);
         videoBitrateSpin_->setObjectName("dialog.render.videobitrate.spin");
         videoBitrateSpin_->setRange(1, 500);
         videoBitrateSpin_->setValue(20);
         videoBitrateSpin_->setSuffix(" Mbps");
         videoBitrateSpin_->setEnabled(false);  // enabled only in Bitrate mode
+        videoBitrateSpin_->setVisible(false);  // and shown only then
+        videoBitrateSpin_->setAccessibleName("Video bitrate");
+        videoBitrateSpin_->setToolTip("Bitrate: the target, in megabits per second");
         videoPresetCombo_ = new QComboBox(vpage);
         videoPresetCombo_->setObjectName("dialog.render.videopreset.combo");
         videoPresetCombo_->addItems({"ultrafast", "superfast", "veryfast",
                                      "faster", "medium", "slow", "slower",
                                      "veryslow", "placebo"});
         videoPresetCombo_->setCurrentIndex(4);  // medium
+        videoPresetCombo_->setAccessibleName("Encoder preset");
+        videoPresetCombo_->setToolTip("Preset: slower presets make smaller files at the same quality");
         // Quality spin vs bitrate spin enable by mode.
         connect(videoBitrateModeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
                 this, [this](int idx) {
             const bool bitrate = (idx == 1);
             videoBitrateSpin_->setEnabled(bitrate);
             videoQualitySpin_->setEnabled(!bitrate);
+            videoBitrateSpin_->setVisible(bitrate);
+            videoQualitySpin_->setVisible(!bitrate);
         });
-        l->addWidget(new QLabel("FPS:", vpage));
+        auto* fpsLabel = new QLabel("Frame rate", vpage);
+        auto* rateLabel = new QLabel("Rate", vpage);
+        // The two row captions share a width so the fields after them line up.
+        const int capW = std::max(fpsLabel->sizeHint().width(), rateLabel->sizeHint().width());
+        fpsLabel->setMinimumWidth(capW);
+        rateLabel->setMinimumWidth(capW);
+        l->addWidget(fpsLabel);
         l->addWidget(videoFpsSpin_);
-        l->addWidget(new QLabel("Rate:", vpage));
-        l->addWidget(videoBitrateModeCombo_);
-        l->addWidget(videoQualitySpin_);
-        l->addWidget(videoBitrateSpin_);
-        l->addWidget(new QLabel("Preset:", vpage));
+        l->addWidget(new QLabel("Preset", vpage));
         l->addWidget(videoPresetCombo_);
         l->addStretch(1);
+        l2->addWidget(rateLabel);
+        l2->addWidget(videoBitrateModeCombo_);
+        l2->addWidget(videoQualitySpin_);
+        l2->addWidget(videoBitrateSpin_);
+        l2->addStretch(1);
         qualityStack_->insertWidget(6, vpage);
     }
 
     // Pages are transparent so the quality row matches the dialog background.
     qualityStack_->setAutoFillBackground(false);
     qualityStack_->setStyleSheet("QStackedWidget, QStackedWidget > QWidget { background: transparent; }");
-    form->addRow("Quality:", qualityStack_);
+    form->addRow("Options", qualityStack_);
+    // The video page has two rows: keep the caption on the first row instead of
+    // centred between them (fill the cell, text at the top, inset to a 24 px row's centre).
+    if (auto* optionsLabel = qobject_cast<QLabel*>(form->labelForField(qualityStack_))) {
+        optionsLabel->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        optionsLabel->setContentsMargins(
+            0, std::max(0, (jefe::qt::ui::kControlH - optionsLabel->fontMetrics().height()) / 2), 0, 0);
+        optionsLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    }
 
     // Frame range — start + end + auto-fill from playback.
     startFrameSpin_ = new QSpinBox(this);
@@ -273,26 +345,33 @@ RenderDialog_Qt::RenderDialog_Qt(QWidget* parent) : QDialog(parent) {
     endFrameSpin_->setRange(0, 999999);
     endFrameSpin_->setValue(1);
 
-    autoRangeBtn_ = new QPushButton("Auto-range", this);
+    startFrameSpin_->setAccessibleName("First frame");
+    endFrameSpin_->setAccessibleName("Last frame");
+    autoRangeBtn_ = new QPushButton("Use In/Out", this);
     autoRangeBtn_->setObjectName("dialog.render.autorange.button");
     jefe::qt::ui::useWidgetRect(autoRangeBtn_);
+    autoRangeBtn_->setAccessibleName("Use In/Out");
     autoRangeBtn_->setToolTip(
-        "Fill range from playback in/out points");
+        "Use In/Out: set the range to the timeline's In and Out points (I / O)");
 
     auto* rangeRow = new QHBoxLayout();
     rangeRow->setContentsMargins(0, 0, 0, 0);
     rangeRow->addWidget(startFrameSpin_);
-    rangeRow->addWidget(new QLabel("→", this));
+    rangeRow->setSpacing(jefe::qt::ui::kGap);
+    rangeRow->addWidget(new QLabel("to", this));
     rangeRow->addWidget(endFrameSpin_);
     rangeRow->addWidget(autoRangeBtn_);
-    form->addRow("Frames:", rangeRow);
+    rangeRow->addStretch(1);
+    form->addRow("Frames", rangeRow);
 
     // Padding.
     paddingSpin_ = new QSpinBox(this);
     paddingSpin_->setObjectName("dialog.render.padding.spin");
     paddingSpin_->setRange(0, 10);
     paddingSpin_->setValue(4);
-    form->addRow("Padding:", paddingSpin_);
+    paddingSpin_->setAccessibleName("Frame number padding");
+    paddingSpin_->setToolTip("Padding: digits in the frame number, so 4 writes 0001");
+    form->addRow("Padding", paddingSpin_);
 
     // Resolution: a scale preset combo (relative to the source) + explicit W×H
     // spinners, which show the final output size and are what the render uses.
@@ -307,23 +386,30 @@ RenderDialog_Qt::RenderDialog_Qt(QWidget* parent) : QDialog(parent) {
     heightSpin_->setObjectName("dialog.render.height.spin");
     heightSpin_->setRange(1, 16384);
     heightSpin_->setValue(1080);
+    resolutionCombo_->setAccessibleName("Resolution");
+    resolutionCombo_->setToolTip("Resolution: a scale of the plate's source size, or Custom");
+    widthSpin_->setAccessibleName("Output width");
+    heightSpin_->setAccessibleName("Output height");
+    widthSpin_->setToolTip("Width: output pixels. Editing it switches the preset to Custom.");
+    heightSpin_->setToolTip("Height: output pixels. Editing it switches the preset to Custom.");
     auto* resRow = new QHBoxLayout();
     resRow->setContentsMargins(0, 0, 0, 0);
+    resRow->setSpacing(jefe::qt::ui::kGap);
     resRow->addWidget(resolutionCombo_);
     resRow->addWidget(widthSpin_);
     resRow->addWidget(new QLabel("×", this));
     resRow->addWidget(heightSpin_);
     resRow->addStretch(1);
-    form->addRow("Resolution:", resRow);
+    form->addRow("Resolution", resRow);
 
     // Framing: optionally burn the active plate's aspect/crop letterbox bars
     // into the output (off by default → render the full frame).
-    bakeCropBarsCheck_ = new QCheckBox("Bake aspect / crop bars into output", this);
+    bakeCropBarsCheck_ = new QCheckBox("Burn in aspect and crop bars", this);
     bakeCropBarsCheck_->setObjectName("dialog.render.cropbars.check");
     bakeCropBarsCheck_->setToolTip(
-        "Burn the active plate's aspect-ratio letterbox bars into the rendered "
-        "frames. Off renders the full frame without bars.");
-    form->addRow("Framing:", bakeCropBarsCheck_);
+        "Burn the plate's letterbox bars into the rendered frames. Off renders "
+        "the full frame without bars.");
+    form->addRow("Framing", bakeCropBarsCheck_);
 
     // Annotations: burn the plate's notes into the output (off by default, so a note
     // is never baked into a delivery by accident); found by findChild() in startRender().
@@ -331,14 +417,16 @@ RenderDialog_Qt::RenderDialog_Qt(QWidget* parent) : QDialog(parent) {
     burnInNotesCheck->setObjectName("dialog.render.notes.check");
     burnInNotesCheck->setChecked(false);
     burnInNotesCheck->setToolTip(
-        "Burn the active plate's annotations into the rendered frames. Off "
-        "renders the frame without any markup.");
-    form->addRow("Notes:", burnInNotesCheck);
+        "Burn the plate's notes into the rendered frames. Off renders the "
+        "frame without any markup.");
+    form->addRow("Notes", burnInNotesCheck);
 
     // Output path + browse.
     pathEdit_ = new QLineEdit(this);
     pathEdit_->setObjectName("dialog.render.path.edit");
-    pathEdit_->setPlaceholderText("Output directory (required)");
+    pathEdit_->setPlaceholderText("Choose a folder");
+    pathEdit_->setAccessibleName("Output folder");
+    pathEdit_->setToolTip("Output folder: where the frames or the video file are written");
     QSettings s;
     pathEdit_->setText(s.value(kRenderDirSettingKey).toString());
 
@@ -346,35 +434,42 @@ RenderDialog_Qt::RenderDialog_Qt(QWidget* parent) : QDialog(parent) {
     jefe::qt::ui::useWidgetRect(browseBtn_);
     browseBtn_->setObjectName("dialog.render.browse.button");
     browseBtn_->setToolTip("Choose the output folder");
+    browseBtn_->setAccessibleName("Choose output folder");
 
     auto* pathRow = new QHBoxLayout();
     pathRow->setContentsMargins(0, 0, 0, 0);
+    pathRow->setSpacing(jefe::qt::ui::kGap);
     pathRow->addWidget(pathEdit_, /*stretch*/ 1);
     pathRow->addWidget(browseBtn_);
-    form->addRow("Output dir:", pathRow);
+    form->addRow("Output folder", pathRow);
 
     // Prefix / postfix.
     prefixEdit_ = new QLineEdit(this);
     prefixEdit_->setObjectName("dialog.render.prefix.edit");
     prefixEdit_->setPlaceholderText("Optional");
-    form->addRow("Prefix:", prefixEdit_);
+    prefixEdit_->setAccessibleName("File name prefix");
+    prefixEdit_->setToolTip("Prefix: text before the frame number. For video, the file name (default: render).");
+    form->addRow("Prefix", prefixEdit_);
 
     postfixEdit_ = new QLineEdit(this);
     postfixEdit_->setObjectName("dialog.render.postfix.edit");
     postfixEdit_->setPlaceholderText("Optional");
-    form->addRow("Postfix:", postfixEdit_);
+    postfixEdit_->setAccessibleName("File name suffix");
+    postfixEdit_->setToolTip("Suffix: text after the frame number, before the extension");
+    form->addRow("Suffix", postfixEdit_);
 
     // Preview label: first / last filename on three lines; top-aligned so long
     // paths aren't clipped.
     previewLabel_ = new QLabel(this);
     previewLabel_->setObjectName("dialog.render.preview.label");
-    previewLabel_->setStyleSheet("color: #aaa; font-family: monospace;");
+    previewLabel_->setProperty("tone", "hint");   // file names, secondary to the controls
+    previewLabel_->setAccessibleName("Output file names");
     previewLabel_->setWordWrap(true);
     previewLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     previewLabel_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
     previewLabel_->setMinimumHeight(72);
-    previewLabel_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::MinimumExpanding);
-    form->addRow("Preview:", previewLabel_);
+    previewLabel_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::MinimumExpanding);
+    form->addRow("Files", previewLabel_);
 
     // Progress bar — fills per frame during render and stays at 100% when
     // done so it's clear the render finished. Hidden until the first render.
@@ -382,25 +477,23 @@ RenderDialog_Qt::RenderDialog_Qt(QWidget* parent) : QDialog(parent) {
     progressBar_->setObjectName("dialog.render.progress.bar");
     progressBar_->setRange(0, 100);
     progressBar_->setValue(0);
-    progressBar_->setTextVisible(true);
+    // A thin bar without text: the status line beside the buttons says what is
+    // happening, and text over the orange chunk would be unreadable. The colour
+    // follows the "state" property (theme: running orange, done green, stopped amber).
+    progressBar_->setTextVisible(false);
+    progressBar_->setProperty("thin", true);
+    progressBar_->setAccessibleName("Render progress");
     progressBar_->setVisible(false);
-    // Explicit style: the native macOS progress bar ignores setTextVisible, so
-    // the "Rendering… X/Y" / "Done" text would not show.
-    progressBar_->setStyleSheet(
-        "QProgressBar {"
-        "  border: 1px solid #555; border-radius: 3px; background: #222;"
-        "  text-align: center; color: #eee; min-height: 20px; }"
-        "QProgressBar::chunk { background-color: #3b7dd8; border-radius: 2px; }");
 
     // Status (e.g. "Rendered N frames"). After a successful render the text
     // becomes a link that reveals the output folder (lastOutputDir_).
     statusLabel_ = new QLabel(this);
     statusLabel_->setObjectName("dialog.render.status.label");
-    statusLabel_->setStyleSheet("color: #888; font-style: italic;");
+    statusLabel_->setProperty("tone", "hint");
     statusLabel_->setOpenExternalLinks(false);
     statusLabel_->setTextInteractionFlags(Qt::LinksAccessibleByMouse |
                                           Qt::LinksAccessibleByKeyboard);
-    statusLabel_->setToolTip("Open the output folder");
+    statusLabel_->setAccessibleName("Render status");
     connect(statusLabel_, &QLabel::linkActivated, this, [this](const QString&) {
         if (!lastOutputDir_.isEmpty())
             QDesktopServices::openUrl(QUrl::fromLocalFile(lastOutputDir_));
@@ -410,12 +503,15 @@ RenderDialog_Qt::RenderDialog_Qt(QWidget* parent) : QDialog(parent) {
     renderBtn_ = new QPushButton("Render", this);
     renderBtn_->setObjectName("dialog.render.render.button");
     renderBtn_->setDefault(true);
+    renderBtn_->setToolTip("Render: write the frame range. While rendering, this button cancels.");
 
     doneBtn_ = new QPushButton("Done", this);
+    doneBtn_->setToolTip("Done: close the Render window. The output folder is remembered.");
     doneBtn_->setObjectName("dialog.render.done.button");
 
     for (QPushButton* b : {renderBtn_, doneBtn_}) jefe::qt::ui::useWidgetRect(b);   // centred with the status text
     auto* buttonRow = new QHBoxLayout();
+    buttonRow->setSpacing(jefe::qt::ui::kGap);
     buttonRow->addWidget(statusLabel_, /*stretch*/ 1);
     buttonRow->addWidget(renderBtn_);
     buttonRow->addWidget(doneBtn_);
@@ -562,7 +658,9 @@ void RenderDialog_Qt::rebuildPreview() {
     p.postfix = postfixEdit_->text().toStdString();
 
     if (!inputsValid()) {
-        previewLabel_->setText("(set output dir + valid frame range)");
+        previewLabel_->setText(pathEdit_->text().trimmed().isEmpty()
+            ? QStringLiteral("Choose an output folder to see the file names.")
+            : QStringLiteral("The first frame is after the last frame."));
         renderBtn_->setEnabled(false);
         return;
     }
@@ -577,13 +675,13 @@ void RenderDialog_Qt::rebuildPreview() {
         const QString out = QDir(pathEdit_->text()).filePath(
             base + "." + VideoEncoder_Qt::containerExt(codec));
         const int frames = endFrameSpin_->value() - startFrameSpin_->value() + 1;
-        QString text = QString("%1\n(%2, %3 frames @ %4 fps)")
+        QString text = QString("%1\n%2, %3 frames at %4 fps")
             .arg(out)
             .arg(VideoEncoder_Qt::codecLabel(codec))
             .arg(frames)
             .arg(videoFpsSpin_ ? videoFpsSpin_->value() : 24);
         if (!VideoEncoder_Qt::available())
-            text += "\n⚠ FFmpeg not found — set its path in Preferences.";
+            text += "\n" + ffmpegMissingText();
         previewLabel_->setText(text);
         renderBtn_->setEnabled(VideoEncoder_Qt::available());
         return;
@@ -602,21 +700,12 @@ void RenderDialog_Qt::rebuildPreview() {
 }
 
 namespace {
-const char* kBarBlue =
-    "QProgressBar {"
-    "  border: 1px solid #555; border-radius: 3px; background: #222;"
-    "  text-align: center; color: #fff; min-height: 20px; }"
-    "QProgressBar::chunk { background-color: #3b7dd8; border-radius: 2px; }";
-const char* kBarGreen =
-    "QProgressBar {"
-    "  border: 1px solid #555; border-radius: 3px; background: #222;"
-    "  text-align: center; color: #fff; min-height: 20px; }"
-    "QProgressBar::chunk { background-color: #2e9e4f; border-radius: 2px; }";
-const char* kBarAmber =
-    "QProgressBar {"
-    "  border: 1px solid #555; border-radius: 3px; background: #222;"
-    "  text-align: center; color: #fff; min-height: 20px; }"
-    "QProgressBar::chunk { background-color: #b07a1e; border-radius: 2px; }";
+// Progress colour by state (theme rules QProgressBar[state=...]): "" = running.
+void setBarState(QProgressBar* bar, const char* state) {
+    bar->setProperty("state", QString::fromLatin1(state));
+    bar->style()->unpolish(bar);
+    bar->style()->polish(bar);
+}
 }  // namespace
 
 void RenderDialog_Qt::onRenderClicked() {
@@ -641,7 +730,7 @@ void RenderDialog_Qt::startRender() {
     videoOutFile_.clear();
 
     if (renderIsVideo_ && !VideoEncoder_Qt::available()) {
-        statusLabel_->setText("FFmpeg not found — set its path in Preferences.");
+        statusLabel_->setText(ffmpegMissingText());
         return;
     }
 
@@ -711,11 +800,11 @@ void RenderDialog_Qt::startRender() {
     rendering_   = true;
 
     progressBar_->setVisible(true);
-    progressBar_->setStyleSheet(kBarBlue);
+    setBarState(progressBar_, "");
     progressBar_->setRange(0, 100);
     progressBar_->setValue(0);
     progressBar_->setFormat(QString("Rendering… 0/%1").arg(renderTotal_));
-    statusLabel_->setText("Rendering…");
+    statusLabel_->setText(QString("Rendering frame 1 of %1…").arg(renderTotal_));
     renderBtn_->setText("Cancel");
     doneBtn_->setEnabled(false);
     // Lock the inputs while rendering so the snapshot in renderParams_ stays
@@ -789,17 +878,17 @@ void RenderDialog_Qt::startEncode() {
         cleanupVideoTemp();
         const QString out = QFileInfo(videoOutFile_).fileName();
         if (cancelRequested_ || (!ok && msg == "Encoding cancelled.")) {
-            progressBar_->setStyleSheet(kBarAmber);
+            setBarState(progressBar_, "stopped");
             progressBar_->setFormat("Cancelled");
             statusLabel_->setText("Render cancelled.");
         } else if (!ok) {
-            progressBar_->setStyleSheet(kBarAmber);
+            setBarState(progressBar_, "stopped");
             progressBar_->setFormat("Encode failed");
             statusLabel_->setText(msg);
         } else {
-            progressBar_->setStyleSheet(kBarGreen);
+            setBarState(progressBar_, "done");
             progressBar_->setValue(100);
-            progressBar_->setFormat(QString("Done — %1 ✓").arg(out));
+            progressBar_->setFormat(QString("Done: %1").arg(out));
             lastOutputDir_ = QFileInfo(videoOutFile_).absolutePath();
             statusLabel_->setText(folderLink(QString("Wrote %1").arg(out)));
         }
@@ -851,17 +940,18 @@ void RenderDialog_Qt::finishRender(bool cancelled) {
     }
 
     if (cancelled) {
-        progressBar_->setStyleSheet(kBarAmber);
+        setBarState(progressBar_, "stopped");
         progressBar_->setFormat(
-            QString("Cancelled — %1 frame(s)").arg(renderDone_));
+            QString("Cancelled: %1 of %2 frames").arg(renderDone_).arg(renderTotal_));
         statusLabel_->setText(
-            QString("Render cancelled after %1 frame(s)").arg(renderDone_));
+            QString("Cancelled after %1 of %2 frames.").arg(renderDone_).arg(renderTotal_));
     } else {
-        progressBar_->setStyleSheet(kBarGreen);
+        setBarState(progressBar_, "done");
         progressBar_->setValue(100);
-        progressBar_->setFormat(QString("Done — %1 frame(s) ✓").arg(renderDone_));
+        progressBar_->setFormat(QString("Done: %1 frames").arg(renderDone_));
         lastOutputDir_ = pathEdit_->text();
         statusLabel_->setText(
-            folderLink(QString("Rendered %1 frame(s)").arg(renderDone_)));
+            folderLink(renderDone_ == 1 ? QStringLiteral("Rendered 1 frame")
+                                        : QString("Rendered %1 frames").arg(renderDone_)));
     }
 }

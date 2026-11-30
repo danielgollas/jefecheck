@@ -2,7 +2,7 @@
 // Timeline + transport dock content. Top row is the transport bar
 // (rewind / step-back / play-pause / step-fwd / fast-fwd / loop mode /
 // frame counter / in / out / FPS). Bottom is a custom scrubber widget
-// (TimelineScrubber_Qt) that paints the play range, in/out markers,
+// (TimelineScrubber_Qt) that paints a frame ruler over the in/out view
 // and a draggable playhead.
 //
 // Widgets push edits into gfcPlaybackManager (via the bridge) and a
@@ -37,7 +37,6 @@ public:
     explicit TimelineScrubber_Qt(QWidget* parent = nullptr);
 
     void setRange(int from, int to);
-    void setInOut(int in, int out);
     void setCurrentFrame(int frame);
 
 signals:
@@ -59,8 +58,6 @@ private:
 
     int from_ = 1;
     int to_ = 1;
-    int in_ = 1;
-    int out_ = 1;
     int current_ = 1;
 };
 
@@ -97,6 +94,8 @@ private:
                        const jefe::qt::TrackTimelineState& s);
     // Speaker toggle rect (right of the track letter); empty when the track has no audio.
     QRect speakerRect(int track, const jefe::qt::TrackTimelineState& s) const;
+    void paintLaneLabel(QPainter& p, const QFontMetrics& fm, int track, int x, int baseline,
+                        int maxRight, const jefe::qt::TrackTimelineState& s) const;
 
     // Cached peak summaries; refetched only when audioPeaksVersion changes.
     std::array<jefe::qt::WaveformPeaks, 4> waves_{};

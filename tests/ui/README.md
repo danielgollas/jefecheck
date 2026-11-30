@@ -5,6 +5,11 @@ Appium-driven UI tests for the Qt build. Covers:
 - **Behavioral tests** (`test_layouts.py`, `test_plate_ops.py`,
   `test_transport.py`, `test_lut.py`) — assert on AX attributes
   exposed by Qt's QAccessible bridge.
+- **FX panel tests** (`test_fx.py`) — the FX dock (F3): adding an effect
+  through the "+ Add FX" menu, its card, the power toggle, typing a float
+  parameter, the reset button, removing cards, and one stack per plate.
+  Card widgets use the `locators.fx(n, role)` / `locators.fx_param(n,
+  var, role)` helpers.
 - **Visual regression tests** (`test_visual.py`) — pixel-diff the main
   window against committed baselines under `baselines/`.
 
@@ -60,6 +65,28 @@ cd tests/ui
 source .venv/bin/activate
 JEFECHECK_BIN=$(pwd)/../../build_qt/jefecheck.app pytest
 ```
+
+### Using a WebDriverAgent you started yourself (`JEFECHECK_WDA_URL`)
+
+Recent Xcode releases refuse to build the mac2 driver's bundled
+WebDriverAgentMac ("deployment target 10.15 ... supported range is 12.0
+to ..."). Build and start it yourself with a supported target, then
+point the suite at it:
+
+```bash
+xcodebuild build-for-testing test-without-building \
+  -project ~/.appium/node_modules/appium-mac2-driver/WebDriverAgentMac/WebDriverAgentMac.xcodeproj \
+  -scheme WebDriverAgentRunner MACOSX_DEPLOYMENT_TARGET=12.0 &
+# wait for "ServerURLHere->http://localhost:10100<-ServerURLHere", then:
+JEFECHECK_WDA_URL=http://127.0.0.1:10100 JEFECHECK_BIN=... pytest
+```
+
+A rebuilt runner is a new binary as far as macOS privacy settings are
+concerned, so it needs the Accessibility permission again (see above).
+
+The app is launched from `JEFECHECK_BIN` itself (the `appPath`
+capability), not looked up by bundle id, so another build tree's
+`jefecheck.app` cannot be started by mistake.
 
 ### Watching the suite drive the app (`--slow-mo`)
 
