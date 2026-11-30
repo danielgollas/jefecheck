@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include "MainWindow_qt.h"
 
 #include "FXLutPanel_qt.h"
@@ -22,9 +23,12 @@
 #include "ReviewPackageDialog_qt.h"
 #include "ReviewSummaryPdf_qt.h"
 #include "VideoEncoder_qt.h"
+#include "MovieTestMedia_qt.h"
 
 #include <QEventLoop>
 #include "SequenceLoadBridge_qt.h"
+#include "Shortcuts_qt.h"
+#include "ShortcutsBanner_qt.h"
 #include "TimelinePanel_qt.h"
 #include "UiDensityCheck_qt.h"
 #include "UiMetrics_qt.h"
@@ -69,8 +73,13 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
+#include <QVBoxLayout>
+#include <QUuid>
+#include <QDir>
 #include <QShortcut>
 #include <QContextMenuEvent>
+#include <QFocusEvent>
+#include <QKeyEvent>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QTemporaryDir>
@@ -86,6 +95,9 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <set>
+#include <cmath>
+#include <cstdint>
 
 #include "../gfcReviewSummary.h"
 #include "../gfcNoteStore.h"
@@ -94,6 +106,7 @@
 #include "../gfcnotestroke.h"
 #include "../gfcnotetext.h"
 #include "../gfcMediaFingerprint.h"
+#include "../gfcMovieReader.h"
 #include "../gfcSessionPaths.h"
 #include "../gfcTarArchive.h"
 #include "../gfcUtf8.h"
@@ -102,6 +115,28 @@
 #include <ctime>
 
 namespace {
+// Status-bar wording for a framing mode ("Layout: quad").
+const char* layoutName(int framingMode) {
+    switch (framingMode) {
+        case FRAMINGSINGLE_ID:     return "single";
+        case FRAMINGDOUBLE_ID:     return "double-horizontal";
+        case FRAMINGDOUBLEVERT_ID: return "double-vertical";
+        case FRAMINGQUAD_ID:       return "quad";
+        default:                   return "unknown";
+    }
+}
+
+// The registry's action for `id`, dressed as a menu item: the menu's own text and objectName
+// (UI tests resolve menu items by their menu.* name). The key comes from the registry.
+// A mistyped id is a programming error: stop at startup naming it, rather than crash later.
+QAction* registryMenuAction(const char* id, const QString& text, const char* objectName) {
+    QAction* a = jefe::shortcuts::Registry::instance().action(id);
+    if (!a) qFatal("registryMenuAction: no registered shortcut command \"%s\" (menu item %s)", id, objectName);
+    a->setText(text);
+    a->setObjectName(QString::fromLatin1(objectName));
+    return a;
+}
+
 constexpr const char* kSettingsGeometry = "MainWindow/geometry";
 // Layout key version: older layouts saved while the timeline forced an
 // over-tall bottom dock row (hiding the Plate Manager) are ignored.
@@ -128,7 +163,21 @@ MainWindow_Qt::MainWindow_Qt(QWidget* parent) : QMainWindow(parent) {
     resize(1280, 800);
 
     viewport_ = new GlViewport_Qt(this);
-    setCentralWidget(viewport_);
+    // The viewport sits in a zero-margin column under the first-launch shortcuts bar (hidden
+    // unless maybeShowShortcutsBanner shows it), so the bar pushes the viewport down instead of
+    // covering it.
+    auto* central = new QWidget(this);
+    central->setObjectName("central.container");
+    auto* centralLayout = new QVBoxLayout(central);
+    centralLayout->setContentsMargins(0, 0, 0, 0);
+    centralLayout->setSpacing(0);
+    shortcutsBanner_ = new ShortcutsBanner_Qt(central);
+    shortcutsBanner_->hide();
+    centralLayout->addWidget(shortcutsBanner_);
+    centralLayout->addWidget(viewport_, 1);
+    setCentralWidget(central);
+    connect(shortcutsBanner_, &ShortcutsBanner_Qt::customizeRequested, this,
+            [this]() { openPreferences(QStringLiteral("prefs.shortcuts.page")); });
 
     // Initialize the rendering pipeline's GUI bridges before paintGL runs.
     // Routed through a Qt-free TU: glad can't share a TU with QOpenGLWidget on macOS.
@@ -161,8 +210,13 @@ MainWindow_Qt::MainWindow_Qt(QWidget* parent) : QMainWindow(parent) {
     trackStatusLabel_->setObjectName("statusbar.track.label");
     statusBar()->addPermanentWidget(trackStatusLabel_);
 
-    // "Loaded: <basename>" or "Loaded: -" for the active plate, refreshed each tick.
-    // Permanent so transient messages don't clobber it; an AX-stable surface for load-state tests.
+    // Source timecode of the active plate's movie ("TC 01:00:02:13"); empty for image sequences.
+    timecodeStatusLabel_ = new QLabel(this);
+    timecodeStatusLabel_->setObjectName("status.timecode");
+    statusBar()->addPermanentWidget(timecodeStatusLabel_);
+
+    // "Loaded: <name>" for the active plate. A permanent widget, so transient status
+    // messages don't clobber it; UI tests read it to assert load state.
     loadedStatusLabel_ = new QLabel(this);
     loadedStatusLabel_->setObjectName("statusbar.loaded.label");
     statusBar()->addPermanentWidget(loadedStatusLabel_);
@@ -183,9 +237,28 @@ MainWindow_Qt::MainWindow_Qt(QWidget* parent) : QMainWindow(parent) {
                    | QMainWindow::AllowNestedDocks
                    | QMainWindow::AllowTabbedDocks);
 
+    // Every key binding is a registry command (Shortcuts_qt.h). Register them before the menus
+    // take their actions; window-level commands get their run from bindRun in buildMenuBar /
+    // buildDocks, and attach() puts the actions on this window and the Player widgets.
+    auto& shortcuts = jefe::shortcuts::Registry::instance();
+    if (shortcuts.commands().isEmpty()) {
+        jefe::shortcuts::registerAllCommands(shortcuts);
+        // The saved preset and overrides need the commands to exist, so they load here and not in
+        // loadPreferences() (which runs before registration); this precedes the menus and help text.
+        QSettings savedShortcuts;
+        shortcuts.load(savedShortcuts);
+    }
+
     buildMenuBar();
     buildDocks();
     restoreLayout();
+    shortcuts.attach(this, {viewport_, timelinePanelWidget_->scrubber(), timelinePanelWidget_->tracks()});
+    // The on-screen help (H) reads its keys from the registry and follows every change.
+    auto refreshHelp = [&shortcuts] {
+        jefe::qt::setHelpMessage(jefe::shortcuts::buildHelpText(shortcuts).toStdString());
+    };
+    refreshHelp();
+    connect(&shortcuts, &jefe::shortcuts::Registry::changed, this, refreshHelp);
 
     // Seed session state from QSettings + capture last-run clean-exit flag.
     {
@@ -203,89 +276,42 @@ MainWindow_Qt::MainWindow_Qt(QWidget* parent) : QMainWindow(parent) {
         lastExitWasClean_ = s.value("Session/cleanExit", true).toBool();
         s.setValue("Session/cleanExit", false);   // unclean until proven otherwise
     }
-    // App-global color-correction favorites (persist across launches).
+    // App-global colour favourites (persist across launches). FX favourites load after the
+    // FX autoload (autoloadStep), since they need the loaded effects.
     jefe::qt::loadCCFavoritesFile(jefe::qt::getFavoritesFilePath());
 
-    // Window-scoped layout shortcuts. QShortcut delivers regardless of which
-    // widget has focus; GlViewport_Qt::keyPressEvent only fires when the viewport has it.
-    auto layoutName = [](int framingMode) -> const char* {
-        switch (framingMode) {
-            case FRAMINGSINGLE_ID:     return "single";
-            case FRAMINGDOUBLE_ID:     return "double-horizontal";
-            case FRAMINGDOUBLEVERT_ID: return "double-vertical";
-            case FRAMINGQUAD_ID:       return "quad";
-            default:                   return "unknown";
+    // After a keyboard (or menu) command: what each old handler did besides its bridge call.
+    // Player keys behave as the viewport's own key handler did; Global plate, colour and layout
+    // commands repaint and refresh the plate cards; layouts also update the status-bar label.
+    connect(&shortcuts, &jefe::shortcuts::Registry::commandRan, this,
+            [this](const QString& id, jefe::shortcuts::Category category) {
+        using jefe::shortcuts::Category;
+        const auto& reg = jefe::shortcuts::Registry::instance();
+        // Colour favourites (key or View menu): what the menu items used to do besides the bridge call.
+        static const QRegularExpression ccFav(QStringLiteral("^color\\.cc-fav-(save|apply)-(\\d)$"));
+        if (const QRegularExpressionMatch m = ccFav.match(id); m.hasMatch()) {
+            const bool save = m.captured(1) == QLatin1String("save");
+            if (!save && plateManagerWidget_) plateManagerWidget_->refreshAllCards();
+            statusBar()->showMessage(save ? tr("Saved color correction to favorite %1").arg(m.captured(2))
+                                          : tr("Loaded color correction favorite %1").arg(m.captured(2)),
+                                     3000);
         }
-    };
-    auto announceLayout = [this, layoutName](int framingMode) {
-        if (layoutStatusLabel_) {
-            layoutStatusLabel_->setText(
-                QStringLiteral("Layout: %1").arg(layoutName(framingMode)));
+        for (const jefe::shortcuts::Command& c : reg.commands()) {
+            if (id != QLatin1String(c.id)) continue;
+            if (c.scope == jefe::shortcuts::Scope::Player) {
+                if (viewport_) viewport_->commandApplied();
+                return;
+            }
+            break;
         }
-    };
-    auto bindLayout = [this, announceLayout](QKeySequence seq, int framingMode) {
-        auto* sc = new QShortcut(seq, this);
-        sc->setContext(Qt::WindowShortcut);
-        connect(sc, &QShortcut::activated, this,
-                [this, framingMode, announceLayout]() {
-            jefe::qt::setFramingMode(framingMode);
-            if (viewport_) viewport_->update();
-            if (plateManagerWidget_) plateManagerWidget_->refreshAllCards();
-            announceLayout(framingMode);
-        });
-    };
-    bindLayout(QKeySequence(Qt::CTRL | Qt::Key_1), FRAMINGSINGLE_ID);
-    bindLayout(QKeySequence(Qt::CTRL | Qt::Key_2), FRAMINGDOUBLE_ID);
-    bindLayout(QKeySequence(Qt::CTRL | Qt::Key_3), FRAMINGDOUBLEVERT_ID);
-    bindLayout(QKeySequence(Qt::CTRL | Qt::Key_4), FRAMINGQUAD_ID);
-    announceLayout(FRAMINGSINGLE_ID);
-
-    // Cmd+P and Cmd+, both open Preferences: macOS's system Print handler intercepts synthesized Cmd+P
-    // in some contexts (Appium / Mac2), so tests prefer Cmd+,.
-    auto openPrefs = [this]() {
-        PreferencesWindow_Qt dlg(this);
-        // Live preview: repaint the viewport as viewport-affecting settings
-        // (text style, background, aspect bars) change while the dialog is open.
-        connect(&dlg, &PreferencesWindow_Qt::viewportRepaintRequested,
-                this, [this]() { if (viewport_) viewport_->update(); });
-        dlg.exec();
-    };
-    auto bindPrefsShortcut = [this, openPrefs](QKeySequence seq) {
-        auto* sc = new QShortcut(seq, this);
-        // ApplicationShortcut so it fires whichever widget has focus; synthesized
-        // keystrokes (Mac2 / AppleScript) don't always reach the QMainWindow filter.
-        sc->setContext(Qt::ApplicationShortcut);
-        connect(sc, &QShortcut::activated, this, openPrefs);
-    };
-    // Ctrl+P belongs to File > Preferences… (an ApplicationShortcut there); a second binding
-    // here made it ambiguous. Ctrl+, has no menu entry, so it keeps a standalone shortcut.
-    bindPrefsShortcut(QKeySequence(Qt::CTRL | Qt::Key_Comma));
-
-    // Plate-control shortcuts are ApplicationShortcuts so they fire regardless of focus; Qt suppresses them when the focused widget consumes the key (ShortcutOverride).
-    // Arrows, Space and Left/Right stay in the viewport handler: they compete with widget-level meanings.
-    auto bindPlateAction = [this](QKeySequence seq, std::function<void()> action) {
-        auto* sc = new QShortcut(seq, this);
-        sc->setContext(Qt::ApplicationShortcut);
-        connect(sc, &QShortcut::activated, this, [this, action]() {
-            action();
-            if (viewport_) viewport_->update();
-            if (plateManagerWidget_) plateManagerWidget_->refreshAllCards();
-        });
-    };
-    // Active-plate transforms are View-menu QActions that own their shortcut (buildMenuBar); only the all-plates variants are ApplicationShortcuts here.
-    // Flop is on M so bare H toggles help; bare `r` is NOT promoted (an app-scope printable letter would block typing 'r').
-    bindPlateAction(QKeySequence(Qt::SHIFT | Qt::Key_F),
-                    []() { jefe::qt::fitAllPlates(); });
-    bindPlateAction(QKeySequence(Qt::SHIFT | Qt::Key_V),
-                    []() { jefe::qt::toggleFlipAll(); });
-    bindPlateAction(QKeySequence(Qt::SHIFT | Qt::Key_M),
-                    []() { jefe::qt::toggleFlopAll(); });
-    bindPlateAction(QKeySequence(Qt::ALT | Qt::Key_T),
-                    []() { jefe::qt::toggleTextModeAll(); });
-    bindPlateAction(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_R),
-                    []() { jefe::qt::resetAllPlates(); });
-    bindPlateAction(QKeySequence(Qt::SHIFT | Qt::ALT | Qt::Key_R),
-                    []() { jefe::qt::resetAllColorCorrections(); });
+        if (category != Category::Plate && category != Category::Color && category != Category::Layout) return;
+        if (viewport_) viewport_->update();
+        if (plateManagerWidget_) plateManagerWidget_->refreshAllCards();
+        if (category == Category::Layout && layoutStatusLabel_)
+            layoutStatusLabel_->setText(QStringLiteral("Layout: %1").arg(layoutName(jefe::qt::getFramingMode())));
+    });
+    if (layoutStatusLabel_)
+        layoutStatusLabel_->setText(QStringLiteral("Layout: %1").arg(layoutName(FRAMINGSINGLE_ID)));
 
     // LUT + FX autoload runs after show. The 250ms delay matters: at 0ms the load fires before AppKit registers the window and WDA's handshake gets a 404.
     // Each step loads ONE file and re-posts via singleShot(0) so paints and AX queries are serviced between shader compiles.
@@ -299,7 +325,7 @@ MainWindow_Qt::MainWindow_Qt(QWidget* parent) : QMainWindow(parent) {
     // Bridged so this TU stays glad-free (developer_notes.md §1).
     QTimer::singleShot(0, this, [this]() {
         if (jefe::qt::getStartFullscreen()) showFullScreen();
-        if (jefe::qt::getOpenLoadWindowAtStartup()) openLoadWindow();
+        if (jefe::qt::getOpenLoadWindowAtStartup() && !suppressStartupLoadWindow_) openLoadWindow();
     });
 
     // Fast playback tick (~250Hz): frame advance accumulates wall-clock time, so a fine tick lands within a few ms (a 16ms grid made 24fps wobble).
@@ -348,8 +374,16 @@ MainWindow_Qt::MainWindow_Qt(QWidget* parent) : QMainWindow(parent) {
             wantRepaint = true;
         }
 
-        // ~60Hz coalescing repaint flush: at most one update() in flight per
-        // display refresh, so paintGL is never starved.
+        // Give back upload-pool memory nothing has used for a while; runs
+        // when stopped too, which is when the pools sit idle.
+        if (jefe::qt::uploadPoolsNeedTrim()) {
+            viewport_->makeCurrent();
+            jefe::qt::trimUploadPools();
+            viewport_->doneCurrent();
+        }
+
+        // ~60 Hz repaint coalescing: at most one update() in flight, so paintGL is
+        // never starved, and a pending repaint flushes within ~16 ms.
         static QElapsedTimer repaintThrottle;
         static bool repaintPending = false;
         if (!repaintThrottle.isValid()) repaintThrottle.start();
@@ -394,8 +428,20 @@ MainWindow_Qt::MainWindow_Qt(QWidget* parent) : QMainWindow(parent) {
                 trackStatusLabel_->setText(label);
             }
         }
-        // Active-plate "Loaded:" readout, read through the bridge so it reflects gfcSequence's real state;
-        // done in the tick to avoid wiring change-signals from every load path.
+        if (timecodeStatusLabel_) {
+            QString label;
+            const std::string tc = jefe::qt::activeTrackSourceTimecode();
+            if (!tc.empty()) {
+                label = QStringLiteral("TC %1").arg(QString::fromStdString(tc));
+                if (jefe::qt::activeTrackIsVariableRate())
+                    label += QStringLiteral(" \u00b7 VFR (avg %1)")
+                                 .arg((double)jefe::qt::activeTrackMovieAverageFPS(), 0, 'f', 2);
+            }
+            if (timecodeStatusLabel_->text() != label)
+                timecodeStatusLabel_->setText(label);
+        }
+        // Read through the bridge each tick: it shows gfcSequence's real state, and
+        // no load path needs to signal a change.
         if (loadedStatusLabel_) {
             const int active = jefe::qt::getActivePlate();
             const std::string name = active >= 0
@@ -425,9 +471,9 @@ void MainWindow_Qt::buildMenuBar() {
     fileMenu->setObjectName("menu.file");
     // Routes one QFileDialog pick into the active plate like drag-drop (loadFileIntoPlate);
     // opens at the most recently loaded file's directory (QSettings).
-    auto* loadAction = fileMenu->addAction("&Quick Load…",
-                        QKeySequence(Qt::CTRL | Qt::Key_O),
-                        this, [this]() {
+    auto& reg = jefe::shortcuts::Registry::instance();
+    fileMenu->addAction(registryMenuAction("file.quick-load", "&Quick Load…", "menu.file.load"));
+    reg.bindRun("file.quick-load", [this]() {
         QSettings settings;
         // Prefer the most-recently-used load directory; fall back to the
         // General-prefs default browse path, then the platform Pictures folder.
@@ -439,8 +485,10 @@ void MainWindow_Qt::buildMenuBar() {
             lastDir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
         }
         const QString filter = tr(
-            "Image files (*.exr *.dpx *.png *.jpg *.jpeg *.tif *.tiff "
-            "*.tga *.bmp);;All files (*)");
+            "Media files (*.exr *.dpx *.png *.jpg *.jpeg *.tif *.tiff *.tga *.bmp *.mov *.mp4 *.mxf);;"
+            "Movies (*.mov *.mp4 *.mxf);;"
+            "Image files (*.exr *.dpx *.png *.jpg *.jpeg *.tif *.tiff *.tga *.bmp);;"
+            "All files (*)");
         const QString chosen = QFileDialog::getOpenFileName(
             this, tr("Load Sequence"), lastDir, filter);
         if (chosen.isEmpty()) return;
@@ -451,24 +499,18 @@ void MainWindow_Qt::buildMenuBar() {
         // index (default 0) — no out-of-range path to guard.
         loadFileIntoPlate(plate, chosen);
     });
-    loadAction->setObjectName("menu.file.load");
 
-    auto* loadMgrAction = fileMenu->addAction(tr("Load Sequence Manager…"));
-    loadMgrAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_L));
-    loadMgrAction->setObjectName("menu.file.loadmgr");
-    connect(loadMgrAction, &QAction::triggered, this, &MainWindow_Qt::openLoadWindow);
+    fileMenu->addAction(registryMenuAction("file.load-manager", tr("Load Sequence Manager…"), "menu.file.loadmgr"));
+    reg.bindRun("file.load-manager", [this]() { openLoadWindow(); });
 
     fileMenu->addSeparator();
-    auto* saveSessAction = fileMenu->addAction(tr("&Save Session"),
-        QKeySequence(QKeySequence::Save), this, [this]() { doSaveSession(false); });
-    saveSessAction->setObjectName("menu.file.savesession");
+    fileMenu->addAction(registryMenuAction("file.save-session", tr("&Save Session"), "menu.file.savesession"));
+    reg.bindRun("file.save-session", [this]() { doSaveSession(false); });
     auto* saveAsAction = fileMenu->addAction(tr("Save Session &As…"),
         this, [this]() { doSaveSession(true); });
     saveAsAction->setObjectName("menu.file.savesessionas");
-    auto* openSessAction = fileMenu->addAction(tr("&Open Session…"),
-        QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O),
-        this, [this]() { doOpenSession(); });
-    openSessAction->setObjectName("menu.file.opensession");
+    fileMenu->addAction(registryMenuAction("file.open-session", tr("&Open Session…"), "menu.file.opensession"));
+    reg.bindRun("file.open-session", [this]() { doOpenSession(); });
     recentMenu_ = fileMenu->addMenu(tr("Recent Sessions"));
     recentMenu_->setObjectName("menu.file.recent");
     recentMenu_->setToolTipsVisible(true);   // each item's tooltip is its full path
@@ -552,73 +594,50 @@ void MainWindow_Qt::buildMenuBar() {
 
     // Render… and Remote Session… live in the Window menu, not File.
     fileMenu->addSeparator();
-    auto* prefsAction = fileMenu->addAction("&Preferences…",
-                        QKeySequence(Qt::CTRL | Qt::Key_P),
-                        this, [this]() {
-                            // Modal — settings persist on Done via
-                            // jefe::qt::writePreferences() inside the dialog.
-                            PreferencesWindow_Qt dlg(this);
-                            connect(&dlg, &PreferencesWindow_Qt::viewportRepaintRequested,
-                                    this, [this]() { if (viewport_) viewport_->update(); });
-                            dlg.exec();
-                        });
-    prefsAction->setObjectName("menu.file.preferences");
-    prefsAction->setShortcutContext(Qt::ApplicationShortcut);   // fires whichever widget or floating dock has focus
+    // Cmd+P and Cmd+, both open Preferences (one command, two keys): macOS's system Print handler
+    // intercepts synthesized Cmd+P in some contexts (Appium / Mac2), so tests prefer Cmd+,.
+    auto* prefsAction = registryMenuAction("file.preferences", "&Preferences…", "menu.file.preferences");
+    fileMenu->addAction(prefsAction);
+    reg.bindRun("file.preferences", [this]() {
+        openPreferences();
+    });
     // Suppress Qt's "Preferences..." auto-detection: it moves the action into the
-    // macOS Application menu and steals Cmd+, , racing our window-level QShortcut.
+    // macOS Application menu and steals Cmd+, .
     prefsAction->setMenuRole(QAction::NoRole);
     fileMenu->addSeparator();
-    fileMenu->addAction("&Quit",
-                        QKeySequence::Quit,
-                        []() { QApplication::quit(); })
-            ->setObjectName("menu.file.quit");
+    fileMenu->addAction(registryMenuAction("file.quit", "&Quit", "menu.file.quit"));
+    reg.bindRun("file.quit", []() { QApplication::quit(); });
 
     auto* viewMenu = mb->addMenu("&View");
     viewMenu->setObjectName("menu.view");
     // Fullscreen toggle: F11 (cross-platform) + Cmd+Ctrl+F (macOS standard);
     // Cmd+F is conventionally Find on macOS.
-    auto* fullscreenAction = viewMenu->addAction("&Fullscreen",
-        this, [this]() {
-            if (isFullScreen()) {
-                showNormal();
-            } else {
-                showFullScreen();
-            }
-        });
-    fullscreenAction->setObjectName("menu.view.fullscreen");
-    fullscreenAction->setShortcuts({
-        QKeySequence(Qt::Key_F11),
-        QKeySequence(Qt::CTRL | Qt::META | Qt::Key_F),
-    });
+    auto* fullscreenAction = registryMenuAction("view.toggle-fullscreen", "&Fullscreen", "menu.view.fullscreen");
+    viewMenu->addAction(fullscreenAction);
     fullscreenAction->setCheckable(true);
-    // Keep the checkmark in sync with the window state, which the macOS green
-    // zoom button or system menu can also change.
-    connect(fullscreenAction, &QAction::triggered, this, [fullscreenAction, this]() {
+    reg.bindRun("view.toggle-fullscreen", [this, fullscreenAction]() {
+        if (isFullScreen()) {
+            showNormal();
+        } else {
+            showFullScreen();
+        }
+        // Keep the checkmark in sync with the window state, which the macOS green
+        // zoom button or system menu can also change.
         fullscreenAction->setChecked(isFullScreen());
     });
     viewMenu->addSeparator();
     // Histogram overlay (gfcPlate's in-viewport draggable sub-window): Ctrl+H on
     // the active quad, Ctrl+Alt+H on all plates.
-    viewMenu->addAction(tr("Show &Histogram"), QKeySequence(Qt::CTRL | Qt::Key_H),
-                        this, []() {
-        jefe::qt::toggleHistogramActiveQuad();
-    })->setObjectName("menu.view.histogram");
-    viewMenu->addAction(tr("Show Histogram (All Plates)"),
-                        QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_H),
-                        this, []() {
-        jefe::qt::toggleHistogramAll();
-    })->setObjectName("menu.view.histogramall");
-    // Bare N toggles note-overlay visibility; ApplicationShortcut context so it
-    // fires regardless of which widget has focus.
-    auto* notesVisibleAction = viewMenu->addAction(
-        tr("Show &Notes"), QKeySequence(Qt::Key_N), this, [this]() {
-            jefe::qt::toggleNotesVisible();
-            if (viewport_) viewport_->update();
-        });
-    notesVisibleAction->setShortcutContext(Qt::ApplicationShortcut);
+    viewMenu->addAction(registryMenuAction("view.toggle-histogram", tr("Show &Histogram"), "menu.view.histogram"));
+    viewMenu->addAction(registryMenuAction("view.toggle-histogram-all", tr("Show Histogram (All Plates)"),
+                                           "menu.view.histogramall"));
+    // Bare N toggles note-overlay visibility (a Global command: fires whichever widget has focus).
+    auto* notesVisibleAction = registryMenuAction("view.toggle-note-overlay", tr("Show &Notes"),
+                                                  "menu.view.notesvisible");
+    viewMenu->addAction(notesVisibleAction);
     notesVisibleAction->setCheckable(true);
     notesVisibleAction->setChecked(jefe::qt::notesVisible());
-    notesVisibleAction->setObjectName("menu.view.notesvisible");
+    reg.bindRun("view.toggle-note-overlay", []() { jefe::qt::toggleNotesVisible(); });
     viewMenu->addSeparator();
     // Toggle actions for each dock. createDockWidget() exposes a built-in
     // toggleViewAction() that flips visibility and tracks state for us.
@@ -652,71 +671,35 @@ void MainWindow_Qt::buildMenuBar() {
     plateModeMenu_ = viewMenu->addMenu(tr("Plate Manager Shows"));
     plateModeMenu_->setObjectName("menu.view.platemanager");
 
-    // View → Color Correction Favorites: 5 save/load slots on the active plate.
-    // Menu-only (no Ctrl+1-5 shortcuts — they'd collide with the layout ones).
+    // View → Color Correction Favorites: 5 save/load slots on the active plate. The items are
+    // the registry's colour-favourite commands, so they show the keys (Shift+1-5 apply; save is
+    // Control+Shift+1-5 on macOS, Ctrl+Shift+1-5 elsewhere). The save command also writes the
+    // favourites file; the commandRan slot (ctor) shows the status message and refreshes.
     viewMenu->addSeparator();
     auto* ccFavMenu = viewMenu->addMenu(tr("Color Correction Favorites"));
     ccFavMenu->setObjectName("menu.view.ccfavorites");
     for (int i = 0; i < 5; ++i) {
-        QAction* save = ccFavMenu->addAction(tr("Save to Slot %1").arg(i + 1));
-        save->setObjectName(QString("menu.view.ccfav.save.%1").arg(i));
-        connect(save, &QAction::triggered, this, [this, i]() {
-            jefe::qt::saveCCFavoriteFromActive(i);
-            jefe::qt::saveCCFavoritesFile(jefe::qt::getFavoritesFilePath());
-            statusBar()->showMessage(
-                tr("Saved color correction to favorite %1").arg(i + 1), 3000);
-        });
+        const QByteArray id = "color.cc-fav-save-" + QByteArray::number(i + 1);
+        const QByteArray name = "menu.view.ccfav.save." + QByteArray::number(i);
+        ccFavMenu->addAction(registryMenuAction(id.constData(), tr("Save to Slot %1").arg(i + 1), name.constData()));
     }
     ccFavMenu->addSeparator();
     for (int i = 0; i < 5; ++i) {
-        QAction* load = ccFavMenu->addAction(tr("Load Slot %1").arg(i + 1));
-        load->setObjectName(QString("menu.view.ccfav.load.%1").arg(i));
-        connect(load, &QAction::triggered, this, [this, i]() {
-            jefe::qt::applyCCFavoriteToActive(i);
-            if (plateManagerWidget_) plateManagerWidget_->refreshAllCards();
-            if (viewport_) viewport_->update();
-            statusBar()->showMessage(
-                tr("Loaded color correction favorite %1").arg(i + 1), 3000);
-        });
+        const QByteArray id = "color.cc-fav-apply-" + QByteArray::number(i + 1);
+        const QByteArray name = "menu.view.ccfav.load." + QByteArray::number(i);
+        ccFavMenu->addAction(registryMenuAction(id.constData(), tr("Load Slot %1").arg(i + 1), name.constData()));
     }
 
-    // Active-plate transforms are View-menu QActions owning their shortcut at ApplicationShortcut context (fires regardless of focus, even a floating dock).
-    // The "all-plates" variants stay bare QShortcuts (ctor), listed in the help overlay.
-    auto addPlateMenuAction = [this](QMenu* menu, const QString& text,
-                                     const QKeySequence& seq,
-                                     std::function<void()> fn,
-                                     const QString& objName) {
-        QAction* a = menu->addAction(text, this, [this, fn]() {
-            fn();
-            if (viewport_) viewport_->update();
-            if (plateManagerWidget_) plateManagerWidget_->refreshAllCards();
-        });
-        if (!seq.isEmpty()) {
-            a->setShortcut(seq);
-            a->setShortcutContext(Qt::ApplicationShortcut);
-        }
-        a->setObjectName(objName);
-        return a;
-    };
+    // Active-plate transforms. The all-plates variants (Shift+F, Alt+T, ...) are registry
+    // commands with no menu item; the commandRan slot (ctor) repaints and refreshes the cards.
     viewMenu->addSeparator();
-    addPlateMenuAction(viewMenu, tr("Fit to Screen"), QKeySequence(Qt::Key_F),
-                       []() { jefe::qt::fitActivePlate(); }, "menu.view.fit");
-    addPlateMenuAction(viewMenu, tr("Flip Vertical"), QKeySequence(Qt::Key_V),
-                       []() { jefe::qt::toggleFlipActive(); }, "menu.view.flip");
-    addPlateMenuAction(viewMenu, tr("Flop Horizontal"), QKeySequence(Qt::Key_M),
-                       []() { jefe::qt::toggleFlopActive(); }, "menu.view.flop");
-    addPlateMenuAction(viewMenu, tr("Text Overlay Mode"), QKeySequence(Qt::Key_T),
-                       []() { jefe::qt::toggleTextModeActive(); },
-                       "menu.view.textmode");
+    viewMenu->addAction(registryMenuAction("plate.fit", tr("Fit to Screen"), "menu.view.fit"));
+    viewMenu->addAction(registryMenuAction("plate.flip", tr("Flip Vertical"), "menu.view.flip"));
+    viewMenu->addAction(registryMenuAction("plate.flop", tr("Flop Horizontal"), "menu.view.flop"));
+    viewMenu->addAction(registryMenuAction("plate.text-mode", tr("Text Overlay Mode"), "menu.view.textmode"));
     viewMenu->addSeparator();
-    addPlateMenuAction(viewMenu, tr("Reset Plate"),
-                       QKeySequence(Qt::CTRL | Qt::Key_R),
-                       []() { jefe::qt::resetActivePlate(); },
-                       "menu.view.resetplate");
-    addPlateMenuAction(viewMenu, tr("Reset Color Correction"),
-                       QKeySequence(Qt::SHIFT | Qt::Key_R),
-                       []() { jefe::qt::resetActiveColorCorrection(); },
-                       "menu.view.resetcc");
+    viewMenu->addAction(registryMenuAction("plate.reset", tr("Reset Plate"), "menu.view.resetplate"));
+    viewMenu->addAction(registryMenuAction("color.reset", tr("Reset Color Correction"), "menu.view.resetcc"));
 
     // Window: created empty between View and Help; populated in buildDocks() once the docks exist.
     windowMenu_ = mb->addMenu(tr("&Window"));
@@ -724,10 +707,11 @@ void MainWindow_Qt::buildMenuBar() {
 
     auto* helpMenu = mb->addMenu("&Help");
     helpMenu->setObjectName("menu.help");
-    helpMenu->addAction(tr("User &Manual"), QKeySequence(Qt::Key_F1), this, []() {
+    helpMenu->addAction(registryMenuAction("help.manual", tr("User &Manual"), "menu.help.manual"));
+    reg.bindRun("help.manual", []() {
         QDesktopServices::openUrl(QUrl(
             "https://github.com/danielgollas/jefecheck/blob/main/docs/manual.md"));
-    })->setObjectName("menu.help.manual");
+    });
     helpMenu->addAction(tr("&Quick Start Guide"), this, []() {
         QDesktopServices::openUrl(QUrl(
             "https://github.com/danielgollas/jefecheck/blob/main/docs/quick-start.md"));
@@ -738,14 +722,9 @@ void MainWindow_Qt::buildMenuBar() {
             "https://github.com/danielgollas/jefecheck/issues"));
     })->setObjectName("menu.help.issues");
     helpMenu->addSeparator();
-    // On-screen help overlay. Bare H is an ApplicationShortcut so it fires
+    // On-screen help overlay. Bare H is a Global command, so it fires
     // regardless of which widget or floating dock has focus.
-    auto* onScreenHelpAction = helpMenu->addAction(
-        tr("Toggle On-Screen &Help"), QKeySequence(Qt::Key_H), this, []() {
-            jefe::qt::toggleOnScreenHelp();
-        });
-    onScreenHelpAction->setShortcutContext(Qt::ApplicationShortcut);
-    onScreenHelpAction->setObjectName("menu.help.onscreen");
+    helpMenu->addAction(registryMenuAction("help.toggle-overlay", tr("Toggle On-Screen &Help"), "menu.help.onscreen"));
     helpMenu->addSeparator();
     auto* aboutAction = helpMenu->addAction("&About JefeCheck",
         this, [this]() {
@@ -907,6 +886,16 @@ void MainWindow_Qt::buildDocks() {
     // The Timeline beside or away from the Plate Manager changes the row budget.
     connect(timelineDock_, &QDockWidget::dockLocationChanged, this, [this]() { updatePlateRowBudget(true); });
     connect(timelineDock_, &QDockWidget::topLevelChanged, this, [this]() { updatePlateRowBudget(true); });
+    // Floating, the Timeline is its own window and its scrubber/tracks need focus for Player
+    // keys; docked, the viewport keeps focus (TimelinePanel_Qt::setTakesKeyFocus).
+    auto timelineFocus = [this](bool floating) {
+        timelinePanelWidget_->setTakesKeyFocus(floating);
+        if (!floating && (timelinePanelWidget_->scrubber()->hasFocus() ||
+                          timelinePanelWidget_->tracks()->hasFocus()))
+            viewport_->setFocus(Qt::OtherFocusReason);
+    };
+    connect(timelineDock_, &QDockWidget::topLevelChanged, this, timelineFocus);
+    timelineFocus(timelineDock_->isFloating());
     connect(timelineDock_, &QDockWidget::visibilityChanged, this, [this]() { updatePlateRowBudget(true); });
     updatePlateRowBudget(true);
 
@@ -988,54 +977,56 @@ void MainWindow_Qt::buildDocks() {
     connect(notesPanelWidget_, &NotesPanel_Qt::viewportRepaintRequested,
             this, [this]() { if (viewport_) viewport_->update(); });
 
-    // Populate the Window menu now that docks exist: each panel contributes its checkable toggleViewAction() with an
-    // F-key; "show" also raises the dock to the front of its tab group.
+    // Populate the Window menu now that docks exist: each panel contributes its registry command (an F-key), a
+    // checkable action mirroring the dock's toggleViewAction(); "show" also raises the dock to the front of its tab group.
     if (windowMenu_) {
-        auto addDockToggle = [this](QDockWidget* dock, const QKeySequence& seq,
-                                    const QString& objName) {
+        auto& reg = jefe::shortcuts::Registry::instance();
+        // The registry action mirrors the dock's toggleViewAction(): its run triggers that
+        // action, and its checkmark follows the dock's visibility.
+        auto addDockToggle = [this, &reg](QDockWidget* dock, const char* id, const char* objName) {
             if (!dock) return;
-            QAction* a = dock->toggleViewAction();
-            a->setShortcut(seq);
-            a->setShortcutContext(Qt::ApplicationShortcut);
-            a->setObjectName(objName);
+            QAction* toggle = dock->toggleViewAction();
+            QAction* a = registryMenuAction(id, dock->windowTitle(), objName);
+            a->setCheckable(true);
+            a->setChecked(toggle->isChecked());
+            connect(toggle, &QAction::toggled, a, &QAction::setChecked);
+            connect(dock, &QDockWidget::windowTitleChanged, a, &QAction::setText);
+            reg.bindRun(id, [toggle]() { toggle->trigger(); });
             // Bringing a hidden/tabbed dock back should also raise it forward.
-            connect(a, &QAction::toggled, this,
+            connect(toggle, &QAction::toggled, this,
                     [dock](bool on) { if (on) dock->raise(); });
             windowMenu_->addAction(a);
         };
-        addDockToggle(plateDock_,    QKeySequence(Qt::Key_F2), "menu.window.platemanager");
-        addDockToggle(fxParamsDock_, QKeySequence(Qt::Key_F3), "menu.window.fxparams");
-        addDockToggle(lutDock_,      QKeySequence(Qt::Key_F4), "menu.window.lut");
-        addDockToggle(notesDock_,    QKeySequence(Qt::Key_F7), "menu.window.notes");
-        addDockToggle(timelineDock_, QKeySequence(Qt::Key_F8), "menu.window.timeline");
-        addDockToggle(playlistDock_, QKeySequence(Qt::Key_F9), "menu.window.playlist");
+        addDockToggle(plateDock_,    "panels.toggle-plate-manager", "menu.window.platemanager");
+        addDockToggle(fxParamsDock_, "panels.toggle-fx",            "menu.window.fxparams");
+        addDockToggle(lutDock_,      "panels.toggle-luts",          "menu.window.lut");
+        addDockToggle(notesDock_,    "panels.toggle-notes",         "menu.window.notes");
+        addDockToggle(timelineDock_, "panels.toggle-timeline",      "menu.window.timeline");
+        addDockToggle(playlistDock_, "panels.toggle-playlist",      "menu.window.playlist");
 
         windowMenu_->addSeparator();
         // Remote Session… (F5): the modeless persistent dock, lazy-created;
         // show()/raise() brings it forward.
-        windowMenu_->addAction(tr("Remote Session…"), QKeySequence(Qt::Key_F5),
-                               this, [this]() {
+        windowMenu_->addAction(registryMenuAction("panels.open-remote", tr("Remote Session…"), "menu.window.remote"));
+        reg.bindRun("panels.open-remote", [this]() {
             if (remoteDock_) { remoteDock_->show(); remoteDock_->raise(); }
             if (remoteDialog_) remoteDialog_->refreshConnectionState();
-        })->setObjectName("menu.window.remote");
+        });
         // Render… (F6): modal RenderDialog_Qt.
-        windowMenu_->addAction(tr("Render…"), QKeySequence(Qt::Key_F6),
-                               this, [this]() {
+        windowMenu_->addAction(registryMenuAction("panels.open-render", tr("Render…"), "menu.window.render"));
+        reg.bindRun("panels.open-render", [this]() {
             RenderDialog_Qt dlg(this);
             dlg.exec();
-        })->setObjectName("menu.window.render");
+        });
         windowMenu_->addSeparator();
-        windowMenu_->addAction(tr("Hide Controls"),
-                               QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_F),
-                               this, [this]() { toggleHideControls(); })
-            ->setObjectName("menu.window.hidecontrols");
+        windowMenu_->addAction(registryMenuAction("panels.hide-controls", tr("Hide Controls"), "menu.window.hidecontrols"));
+        reg.bindRun("panels.hide-controls", [this]() { toggleHideControls(); });
 #ifdef Q_OS_MACOS
         // The standard macOS Window-menu commands, so the title promises nothing we lack.
         // Qt::CTRL is Cmd on macOS.
         windowMenu_->addSeparator();
-        windowMenu_->addAction(tr("Minimize"), QKeySequence(Qt::CTRL | Qt::Key_M),
-                               this, [this]() { showMinimized(); })
-            ->setObjectName("menu.window.minimize");
+        windowMenu_->addAction(registryMenuAction("panels.minimize", tr("Minimize"), "menu.window.minimize"));
+        reg.bindRun("panels.minimize", [this]() { showMinimized(); });
         windowMenu_->addAction(tr("Zoom"), this, [this]() {
             if (isMaximized()) showNormal(); else showMaximized();
         })->setObjectName("menu.window.zoom");
@@ -1213,6 +1204,8 @@ void MainWindow_Qt::refreshAfterSessionLoad() {
         if (plateManagerWidget_)   plateManagerWidget_->refreshAllCards();
         if (lutPanelWidget_)       lutPanelWidget_->refreshList();
         if (timelinePanelWidget_)  timelinePanelWidget_->refreshFromPlayback();
+        if (layoutStatusLabel_)    // the session sets the layout; keep the status bar honest
+            layoutStatusLabel_->setText(QStringLiteral("Layout: %1").arg(layoutName(jefe::qt::getFramingMode())));
         // Deliberately inside the deferred lambda: this path decodes asynchronously, so the first call can run
         // before the preview frame exists; the 250/750ms repeats below catch it.
         refreshNotesForLoadedMedia();
@@ -1324,7 +1317,7 @@ int MainWindow_Qt::runHeadlessVideoTest(const QString& dir) {
 
 void MainWindow_Qt::toggleHideControls() {
     // Hide/show the menu bar, status bar and all docks so only the viewport
-    // remains; the Ctrl+Alt+F QShortcut still fires while hidden.
+    // remains; the Ctrl+Alt+F registry action lives on the main window, so it still fires while hidden.
     controlsHidden_ = !controlsHidden_;
     const bool vis = !controlsHidden_;
     menuBar()->setVisible(vis);
@@ -2145,6 +2138,15 @@ int MainWindow_Qt::runHeadlessFXPanelTest(const QString& imagePath, const QStrin
     return fails == 0 ? 0 : 7;
 }
 
+int MainWindow_Qt::runHeadlessUploadBench(const QString& dir) {
+    if (!viewport_) { printf("UPLOAD-BENCH FAIL no viewport\n"); fflush(stdout); return 2; }
+    viewport_->makeCurrent();
+    const int code = jefe::qt::runUploadBench(dir.toStdString());
+    viewport_->doneCurrent();
+    fflush(stdout);
+    return code;
+}
+
 int MainWindow_Qt::runHeadlessCCTest(const QString& imagePath) {
     // Proves rendered frames carry the super-shader colour pipeline (gamma/exposure/BCS + LUT);
     // the FX-stack test can't catch it because FX are baked into the FBO earlier.
@@ -2254,6 +2256,376 @@ int MainWindow_Qt::runHeadlessCCTest(const QString& imagePath) {
     fflush(stdout);
 
     return (ccPass && cropPass) ? 0 : 1;
+}
+
+namespace {
+
+// Waits (pumping the event loop, so the idle tick keeps uploading frames)
+// until pred() holds or ms elapse. Returns pred()'s last value.
+bool waitUntilLoaded(const std::function<bool()>& pred, int ms) {
+    QElapsedTimer t;
+    t.start();
+    while (!pred()) {
+        if (t.elapsed() > ms) return false;
+        QEventLoop loop;
+        QTimer::singleShot(10, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    return true;
+}
+
+// Per-channel 16-bit RGB of an image, top row first.
+struct Rgb16Image {
+    int w = 0, h = 0;
+    std::vector<quint16> px;  // w*h*3
+    quint16 at(int x, int y, int c) const { return px[(size_t(y) * w + x) * 3 + c]; }
+};
+
+Rgb16Image loadRgb16(const QString& path) {
+    Rgb16Image out;
+    QImage img(path);
+    if (img.isNull()) return out;
+    img = img.convertToFormat(QImage::Format_RGBA64);
+    out.w = img.width();
+    out.h = img.height();
+    out.px.resize(size_t(out.w) * out.h * 3);
+    for (int y = 0; y < out.h; ++y) {
+        const quint16* row = reinterpret_cast<const quint16*>(img.constScanLine(y));
+        for (int x = 0; x < out.w; ++x)
+            for (int c = 0; c < 3; ++c) out.px[(size_t(y) * out.w + x) * 3 + c] = row[x * 4 + c];
+    }
+    return out;
+}
+
+// Truth pixels that equal all 8 neighbours within one 8-bit code: away from
+// bar edges and the chroma blur around them.
+std::vector<char> interiorMask(const Rgb16Image& t) {
+    std::vector<char> m(size_t(t.w) * t.h, 0);
+    for (int y = 1; y + 1 < t.h; ++y)
+        for (int x = 1; x + 1 < t.w; ++x) {
+            bool ok = true;
+            for (int dy = -1; dy <= 1 && ok; ++dy)
+                for (int dx = -1; dx <= 1 && ok; ++dx)
+                    for (int c = 0; c < 3 && ok; ++c)
+                        ok = std::abs(int(t.at(x, y, c) >> 8) - int(t.at(x + dx, y + dy, c) >> 8)) <= 1;
+            m[size_t(y) * t.w + x] = ok ? 1 : 0;
+        }
+    return m;
+}
+
+// Reference RGB for a planar clip known to be Rec.709 video range, co-sited, in double precision
+// from the software decoder's planes: independent of gfcYuvConverter, of the file's tags and of
+// hardware decoding (which the app's own load uses).
+Rgb16Image decodedReference709Video(const QString& path, int64_t index, QString& err) {
+    Rgb16Image out;
+    gfcMovieReader reader;
+    std::string e;
+    gfcMovieFrame f;
+    const bool hardware = gfcMovieReader::hardwareDecodingAllowed();
+    gfcMovieReader::setHardwareDecodingAllowed(false);
+    const bool read = reader.open(path.toStdString(), &e) && reader.readFrame(index, f, &e);
+    gfcMovieReader::setHardwareDecodingAllowed(hardware);
+    if (!read) {
+        err = QString::fromStdString(e);
+        return out;
+    }
+    if (!f.planarYuv || f.planeCount < 3 || f.bitDepth <= 8) { err = "not planar high-bit-depth YUV"; return out; }
+    const int subX = std::max(1, reader.info().subX), subY = std::max(1, reader.info().subY);
+    auto sample = [&](int p, int x, int y) {
+        const gfcMoviePlane& pl = f.plane[p];
+        x = std::clamp(x, 0, pl.width - 1);
+        y = std::clamp(y, 0, pl.height - 1);
+        return double(reinterpret_cast<const uint16_t*>(pl.data + size_t(y) * pl.strideBytes)[x]);
+    };
+    auto chroma = [&](int p, double cs, double ct) {  // bilinear, texel centres at i + 0.5
+        const double fs = cs - 0.5, ft = ct - 0.5;
+        const int x0 = int(std::floor(fs)), y0 = int(std::floor(ft));
+        const double ax = fs - x0, ay = ft - y0;
+        return (sample(p, x0, y0) * (1 - ax) + sample(p, x0 + 1, y0) * ax) * (1 - ay) +
+               (sample(p, x0, y0 + 1) * (1 - ax) + sample(p, x0 + 1, y0 + 1) * ax) * ay;
+    };
+    const double k = double(1 << (f.bitDepth - 8));
+    const double kr = 0.2126, kb = 0.0722, kg = 1.0 - kr - kb;
+    out.w = f.width;
+    out.h = f.height;
+    out.px.resize(size_t(out.w) * out.h * 3);
+    for (int y = 0; y < out.h; ++y)
+        for (int x = 0; x < out.w; ++x) {
+            const double s = x + 0.5, t = y + 0.5;
+            const double cs = (s - 0.5) / subX + 0.5;  // horizontally co-sited
+            const double ct = t / subY;                // vertically centred
+            const double Y = (sample(0, x, y) - 16 * k) / (219 * k);
+            const double cb = (chroma(1, cs, ct) - 128 * k) / (224 * k);
+            const double cr = (chroma(2, cs, ct) - 128 * k) / (224 * k);
+            const double rgb[3] = {Y + 2 * (1 - kr) * cr, Y - 2 * (1 - kb) * kb / kg * cb - 2 * (1 - kr) * kr / kg * cr,
+                                   Y + 2 * (1 - kb) * cb};
+            for (int c = 0; c < 3; ++c)
+                out.px[(size_t(y) * out.w + x) * 3 + c] = quint16(std::lround(std::clamp(rgb[c], 0.0, 1.0) * 65535.0));
+        }
+    return out;
+}
+
+}  // namespace
+
+int MainWindow_Qt::runHeadlessVideoColourTest(const QString& dir) {
+    if (!viewport_) { printf("VIDEO-COLOUR-TEST FAIL: no viewport\n"); fflush(stdout); return 2; }
+    QString err;
+    if (!jefe::qt::testmedia::generate(dir, &err)) {
+        printf("VIDEO-COLOUR-TEST FAIL: cannot generate media: %s\n", err.toLocal8Bit().constData());
+        fflush(stdout);
+        return 2;
+    }
+    const QString outDir = QDir(dir).filePath("colour_renders");
+    QDir(outDir).removeRecursively();
+    QDir().mkpath(outDir);
+    const int savedDepth = jefe::qt::getDefaultTextureFormat();
+    const bool savedThumbs = jefe::qt::getThumbnailsEnabled();
+    jefe::qt::setThumbnailsEnabled(true);
+    jefe::qt::setActivePlate(0);
+
+    struct Clip { const char* name; const char* truth; bool sixteen; int w, h; };
+    const Clip clips[] = {
+        {"bars_709tv.mov", "bars_truth.0003.png", true, 320, 180},
+        {"bars_601full.mp4", "bars_truth.0003.png", false, 320, 180},
+        {"bars_untagged.mp4", "bars_truth.0003.png", false, 320, 180},
+        {"bars_709tv_odd.mp4", "bars_odd_truth.0003.png", false, 321, 181},
+    };
+    int failures = 0;
+    for (const Clip& clip : clips) {
+        const QString path = QDir(dir).filePath(clip.name);
+        jefe::qt::setDefaultTextureFormat(clip.sixteen ? GFC_16HALF : GFC_8BPC);
+        loadFileIntoPlate(0, path);
+        const bool loaded = waitUntilLoaded(
+            [&] {
+                const jefe::qt::TrackTimelineState st = jefe::qt::getTrackTimelineState(0);
+                return st.loadedCount == 8 && QString::fromStdString(st.label).contains(clip.name);
+            }, 10000);
+        if (!loaded) {
+            printf("VIDEO-COLOUR-TEST %s: FAIL only %d of 8 frames loaded\n", clip.name,
+                   jefe::qt::getTrackTimelineState(0).loadedCount);
+            ++failures;
+            continue;
+        }
+        jefe::qt::seekToFrame(3);
+
+        jefe::qt::RenderParams p;
+        p.quadrant = 0;
+        p.format = 5;  // PNG
+        p.formatString = "png";
+        p.from = 3;
+        p.to = 3;
+        p.padding = 4;
+        p.scale = 1.0f;
+        p.bitsPerChannel = clip.sixteen ? 16 : 8;
+        p.path = outDir.toStdString();
+        p.prefix = QString(clip.name).replace('.', '_').toStdString() + "_";
+        const QString renderPath = QString::fromStdString(jefe::qt::previewRenderFilename(p));
+        viewport_->makeCurrent();
+        jefe::qt::triggerSyncRender(p);
+        viewport_->doneCurrent();
+
+        const Rgb16Image truth = loadRgb16(QDir(dir).filePath(clip.truth));
+        const Rgb16Image got = loadRgb16(renderPath);
+        if (truth.w == 0 || got.w == 0) {
+            printf("VIDEO-COLOUR-TEST %s: FAIL cannot read %s or %s\n", clip.name, clip.truth,
+                   renderPath.toLocal8Bit().constData());
+            ++failures;
+            continue;
+        }
+        bool ok = true;
+        if (got.w != clip.w || got.h != clip.h || truth.w != clip.w || truth.h != clip.h) {
+            printf("  %s: rendered %dx%d, truth %dx%d, expected %dx%d\n", clip.name, got.w, got.h,
+                   truth.w, truth.h, clip.w, clip.h);
+            ok = false;
+        }
+        int maxD = 0;
+        double sumD = 0;
+        long long n = 0;
+        // 16-bit: compare with the clip's own decoded planes, so ProRes compression loss cancels out
+        // and the limit measures the GPU path alone.
+        Rgb16Image ref;
+        if (ok && clip.sixteen) {
+            QString refErr;
+            ref = decodedReference709Video(path, 2, refErr);  // timeline frame 3
+            if (ref.w != got.w || ref.h != got.h) {
+                printf("  %s: FAIL no decoded-plane reference (%s)\n", clip.name, refErr.toLocal8Bit().constData());
+                ok = false;
+            } else {
+                // Sanity that the clip really is the bars: encoder loss on the
+                // interiors (max reported only; it moves with the encoder).
+                const std::vector<char> m = interiorMask(truth);
+                int encMax = 0;
+                double encSum = 0;
+                long long encN = 0;
+                for (int y = 0; y < truth.h; ++y)
+                    for (int x = 0; x < truth.w; ++x) {
+                        if (!m[size_t(y) * truth.w + x]) continue;
+                        for (int c = 0; c < 3; ++c) {
+                            const int d = std::abs(int(ref.at(x, y, c)) - int(truth.at(x, y, c)));
+                            encMax = std::max(encMax, d);
+                            encSum += d;
+                            ++encN;
+                        }
+                    }
+                const double encMean = encN ? encSum / double(encN) : 1e9;
+                const bool encOk = encMean <= 64.0;
+                printf("  %s: %s encoded clip vs RGB truth: mean |d| %.3f (<= 64.0), max |d| %d (not gated)\n",
+                       clip.name, encOk ? "ok" : "FAIL", encMean, encMax);
+                ok = encOk;
+            }
+        }
+        if (ok) {
+            const std::vector<char> mask = interiorMask(truth);
+            for (int y = 0; y < truth.h; ++y)
+                for (int x = 0; x < truth.w; ++x) {
+                    if (!mask[size_t(y) * truth.w + x]) continue;
+                    for (int c = 0; c < 3; ++c) {
+                        const int d = clip.sixteen
+                                          ? std::abs(int(got.at(x, y, c)) - int(ref.at(x, y, c)))
+                                          : std::abs(int(got.at(x, y, c) >> 8) - int(truth.at(x, y, c) >> 8));
+                        maxD = std::max(maxD, d);
+                        sumD += d;
+                        ++n;
+                    }
+                }
+            const double mean = n ? sumD / double(n) : 0.0;
+            const int maxAllowed = clip.sixteen ? 256 : 2;
+            const double meanAllowed = clip.sixteen ? 64.0 : 0.5;
+            ok = n > 0 && maxD <= maxAllowed && mean <= meanAllowed;
+            printf("  %s: %s %d interior samples, max |d| %d (<= %d), mean |d| %.3f (<= %.1f) [%s]\n",
+                   clip.name, ok ? "ok" : "FAIL", int(n), maxD, maxAllowed, mean, meanAllowed,
+                   clip.sixteen ? "16-bit" : "8-bit");
+
+            if (clip.sixteen) {
+                // Grey ramp rows: > 16 distinct values off the 8-bit grid (v % 257 != 0), >= 75% of the reference's
+                // levels and mean |d| <= 32, which catches an 8-bit texture behind the 16F FBO (developer_notes.md §38).
+                std::set<int> distinct, refDistinct;
+                int offGrid = 0;
+                double rampSum = 0;
+                long long rampN = 0;
+                for (int y = 0; y < truth.h; ++y) {
+                    std::set<int> rowLevels;
+                    for (int x = 0; x < truth.w; ++x)
+                        if (truth.at(x, y, 0) == truth.at(x, y, 1) && truth.at(x, y, 1) == truth.at(x, y, 2))
+                            rowLevels.insert(truth.at(x, y, 0));
+                    if (rowLevels.size() < 32) continue;
+                    for (int x = 0; x < truth.w; ++x) {
+                        const int t0 = truth.at(x, y, 0);
+                        if (t0 <= 0 || t0 >= 65535 || truth.at(x, y, 1) != t0) continue;
+                        const int v = got.at(x, y, 1);
+                        if (distinct.insert(v).second && v % 257 != 0) ++offGrid;
+                        refDistinct.insert(ref.at(x, y, 1));
+                        for (int c = 0; c < 3; ++c) {
+                            rampSum += std::abs(int(got.at(x, y, c)) - int(ref.at(x, y, c)));
+                            ++rampN;
+                        }
+                    }
+                }
+                const double rampMean = rampN ? rampSum / double(rampN) : 1e9;
+                const bool precise = distinct.size() > 16 && offGrid > 16 &&
+                                     distinct.size() * 4 >= refDistinct.size() * 3 && rampMean <= 32.0;
+                printf("  %s: %s ramp has %d distinct values (reference %d, need >= 75%%), %d not on the 8-bit grid "
+                       "(> 16), mean |d| %.3f vs reference (<= 32)\n",
+                       clip.name, precise ? "ok" : "FAIL", int(distinct.size()), int(refDistinct.size()), offGrid,
+                       rampMean);
+                ok = ok && precise;
+            } else {
+                // Filmstrip thumbnail vs the 8-bit render at the thumbnail's
+                // grid. Timeline frame 3 is thumbnail index 2 (0-based).
+                const jefe::qt::ThumbPixels th = jefe::qt::getTrackThumbnail(0, 2);
+                bool thumbOk = th.present && th.w > 0 && th.h > 0;
+                int tMax = 0, tN = 0;
+                if (thumbOk) {
+                    for (int y = 0; y < th.h; ++y)
+                        for (int x = 0; x < th.w; ++x) {
+                            const int sx = x * got.w / th.w, sy = y * got.h / th.h;
+                            if (!mask[size_t(sy) * truth.w + sx]) continue;
+                            for (int c = 0; c < 3; ++c) {
+                                const int d = std::abs(int(th.rgba[(size_t(y) * th.w + x) * 4 + c]) -
+                                                       int(got.at(sx, sy, c) >> 8));
+                                tMax = std::max(tMax, d);
+                            }
+                            ++tN;
+                        }
+                    thumbOk = tN > 0 && tMax <= 2;
+                }
+                printf("  %s: %s thumbnail %dx%d, %d interior samples, max |d| %d (<= 2)\n", clip.name,
+                       thumbOk ? "ok" : "FAIL", th.w, th.h, tN, tMax);
+                ok = ok && thumbOk;
+            }
+        }
+        if (!ok) ++failures;
+    }
+    jefe::qt::setDefaultTextureFormat(savedDepth);
+    jefe::qt::setThumbnailsEnabled(savedThumbs);
+    printf("VIDEO-COLOUR-TEST %s (%d of 4 clips failed)\n", failures ? "FAIL" : "PASS", failures);
+    fflush(stdout);
+    return failures ? 2 : 0;
+}
+
+int MainWindow_Qt::runHeadlessVideoPerfTest(const QString& movie) {
+    if (!viewport_) { printf("VIDEO-PERF FAIL: no viewport\n"); fflush(stdout); return 2; }
+    if (!QFileInfo(movie).isFile()) {
+        printf("VIDEO-PERF FAIL: no such movie %s\n", movie.toLocal8Bit().constData());
+        fflush(stdout);
+        return 2;
+    }
+    jefe::qt::setActivePlate(0);
+    QElapsedTimer t;
+    t.start();
+    loadFileIntoPlate(0, movie);  // starts the track's sequence load
+    const int frameCount = jefe::qt::getTrackTimelineState(0).numFrames;
+    // Done when every frame is in, or when loading stops short (memory limit):
+    // no new frame for 3 s.
+    int lastCount = -1;
+    qint64 lastChange = 0;
+    waitUntilLoaded([&] {
+        const int c = jefe::qt::getTrackTimelineState(0).loadedCount;
+        if (c != lastCount) { lastCount = c; lastChange = t.elapsed(); }
+        return (frameCount > 0 && c >= frameCount) || t.elapsed() - lastChange > 3000;
+    }, 600000);
+    const int loadedCount = std::max(lastCount, 0);
+    const double secs = (loadedCount >= frameCount ? t.elapsed() : lastChange) / 1000.0;
+    const double fps = secs > 0 ? loadedCount / secs : 0.0;
+    printf("VIDEO-PERF decode+upload: %d frames in %.2f s = %.1f fps (%d of %d frames in the track)\n",
+           loadedCount, secs, fps, loadedCount, frameCount);
+    fflush(stdout);
+
+    // Play the loaded frames for 5 s and read the on-screen (EMA) FPS.
+    const float target = jefe::qt::getTargetFPS();
+    jefe::qt::setLoopMode(1);
+    jefe::qt::seekToFrame(1);
+    if (!jefe::qt::isPlaying()) jefe::qt::togglePlayFwd();
+    waitUntilLoaded([&t, start = t.elapsed()] { return t.elapsed() - start >= 5000; }, 6000);
+    const float played = jefe::qt::getMeasuredFPS();
+    if (jefe::qt::isPlaying()) jefe::qt::togglePlayFwd();
+    const bool rateOk = target > 0 && std::abs(played - target) <= 0.02f * target;
+    printf("VIDEO-PERF playback: %.2f fps measured (EMA), target %.3f fps\n", played, target);
+
+    // Reference: the decoder alone, sequentially (no conversion, no upload),
+    // so the numbers above can be read against the decode ceiling.
+    {
+        gfcMovieReader reader;
+        std::string rerr;
+        if (reader.open(movie.toStdString(), &rerr)) {
+            const int64_t n = std::min<int64_t>(reader.info().frameCount, loadedCount);
+            QElapsedTimer d;
+            d.start();
+            int64_t decoded = 0;
+            for (int64_t i = 0; i < n; ++i) {
+                gfcMovieFrame f;
+                if (!reader.readFrame(i, f, &rerr)) break;
+                ++decoded;
+            }
+            const double ds = d.elapsed() / 1000.0;
+            printf("VIDEO-PERF decode only: %lld frames in %.2f s = %.1f fps\n", (long long)decoded, ds,
+                   ds > 0 ? decoded / ds : 0.0);
+        }
+    }
+    const bool pass = fps >= 24.0 && rateOk && loadedCount > 0;
+    printf("VIDEO-PERF %s\n", pass ? "PASS" : "FAIL");
+    fflush(stdout);
+    return pass ? 0 : 2;
 }
 
 int MainWindow_Qt::runHeadlessFXMultiTest(const QString& imagePath) {
@@ -2440,6 +2812,22 @@ int MainWindow_Qt::runHeadlessPlateFrameTest() {
     printf("PLATE-FRAME-TEST %s\n", allPass ? "PASS" : "FAIL");
     fflush(stdout);
     return allPass ? 0 : 2;
+}
+
+void MainWindow_Qt::openPreferences(const QString& section) {
+    // Modal — settings persist on Done via jefe::qt::writePreferences() inside the dialog.
+    // Live preview: repaint the viewport as viewport-affecting settings change.
+    PreferencesWindow_Qt dlg(this);
+    if (!section.isEmpty()) dlg.showSection(section);
+    connect(&dlg, &PreferencesWindow_Qt::viewportRepaintRequested,
+            this, [this]() { if (viewport_) viewport_->update(); });
+    // Done saves the shortcut preset, so the first-launch banner has had its answer.
+    if (dlg.exec() == QDialog::Accepted && shortcutsBanner_) shortcutsBanner_->hide();
+}
+
+void MainWindow_Qt::maybeShowShortcutsBanner(bool isTestRun) {
+    if (shortcutsBanner_ && ShortcutsBanner_Qt::shouldShow(QSettings(), isTestRun))
+        shortcutsBanner_->show();
 }
 
 int MainWindow_Qt::runHeadlessPlateManagerTest(const QString& shotsDir) {
@@ -3229,6 +3617,13 @@ int MainWindow_Qt::runHeadlessPlateManagerTest(const QString& shotsDir) {
         resize(1280, 800);
         settleFor(300);
     }
+    // The key checks below assert the Editing keys; the preset is put back afterwards (in memory
+    // only, nothing is written to QSettings).
+    // JEFE_TEST_SEED_OVERRIDE=1 plays a user who rebound Play/Pause to P: the checks must not notice.
+    const bool seeded = qEnvironmentVariableIsSet("JEFE_TEST_SEED_OVERRIDE");
+    if (seeded) jefe::shortcuts::Registry::instance().setOverride("playback.play-pause", QKeySequence("P"));
+    const jefe::shortcuts::Registry::Snapshot keysBefore = jefe::shortcuts::Registry::instance().snapshot();
+    jefe::shortcuts::Registry::instance().pinPreset(QStringLiteral("editing"));
     {   // Window menu: every panel has a shortcut, and no two menu-bar actions share one.
         QStringList bad;
         auto* wm = menuBar()->findChild<QMenu*>("menu.window");
@@ -3259,20 +3654,371 @@ int MainWindow_Qt::runHeadlessPlateManagerTest(const QString& shotsDir) {
             }
         };
         for (QAction* top : menuBar()->actions()) if (top->menu()) walk(top->menu());
-        // Standalone QShortcuts on the main window (the all-plates variants and friends).
-        int standalone = 0;
-        for (QShortcut* sc : findChildren<QShortcut*>()) {
-            const QString key = sc->key().toString();
-            if (key.isEmpty()) continue;
-            ++standalone;
-            const QString name = sc->objectName().isEmpty() ? QString("QShortcut(%1)").arg(key) : sc->objectName();
-            if (seen.contains(key)) bad << QString("%1 shared by %2 and %3").arg(key, seen[key], name);
-            else seen[key] = name;
-        }
+        // No standalone QShortcut is left to compare against: REGISTRY keys asserts that.
         report("WINDOW menu", bad.isEmpty(),
-               bad.isEmpty() ? QString("8 panel shortcuts [%1]; %2 menu-bar + %3 standalone QShortcut keys, all distinct")
-                                   .arg(keys.join(" ")).arg(seen.size() - standalone).arg(standalone)
+               bad.isEmpty() ? QString("8 panel shortcuts [%1]; %2 menu-bar keys, all distinct")
+                                   .arg(keys.join(" ")).arg(seen.size())
                              : bad.join("; "));
+    }
+    {   // Every key lives in the registry: no standalone QShortcut, every command runs, no clashes,
+        // and every menu item that has a key is the registry's action for it.
+        namespace sc = jefe::shortcuts;
+        const sc::Registry& reg = sc::Registry::instance();
+        QStringList bad;
+        if (reg.commands().isEmpty()) bad << "registry is empty";
+        for (const sc::Command& c : reg.commands()) {
+            // timeline.* are reserved for the timeline project, which binds their runs.
+            if (!c.run && !QString::fromUtf8(c.id).startsWith(QLatin1String("timeline.")))
+                bad << QString("%1 has no run").arg(c.id);
+            for (const QKeySequence& k : reg.keys(c.id)) {
+                const QStringList other = reg.conflicts(c.id, k);
+                if (!other.isEmpty())
+                    bad << QString("%1 (%2) clashes with %3").arg(c.id, k.toString(), other.join(","));
+            }
+        }
+        const QList<QShortcut*> stray = findChildren<QShortcut*>();
+        for (QShortcut* s : stray) bad << QString("standalone QShortcut %1").arg(s->key().toString());
+        QSet<QAction*> regActions;
+        for (const sc::Command& c : reg.commands()) regActions.insert(reg.action(c.id));
+        QSet<QAction*> seenMenu;
+        std::function<void(QMenu*)> walkKeys = [&](QMenu* m) {
+            for (QAction* a : m->actions()) {
+                if (seenMenu.contains(a)) continue;
+                seenMenu.insert(a);
+                if (a->menu()) { walkKeys(a->menu()); continue; }
+                if (!a->shortcuts().isEmpty() && !regActions.contains(a))
+                    bad << QString("menu key %1 on %2 not from the registry")
+                               .arg(a->shortcut().toString(), a->objectName().isEmpty() ? a->text() : a->objectName());
+            }
+        };
+        for (QAction* top : menuBar()->actions()) if (top->menu()) walkKeys(top->menu());
+        report("REGISTRY keys", bad.isEmpty(),
+               bad.isEmpty() ? QString("%1 commands, all bound, no clashes, no standalone QShortcut").arg(reg.commands().size())
+                             : bad.join("; "));
+    }
+    {   // Hold keys survive auto-repeat release/press pairs and clear on focus-out.
+        QStringList bad;
+        auto send = [this](QEvent::Type t, Qt::Key k, bool autoRep, const QString& text) {
+            QKeyEvent ev(t, k, Qt::NoModifier, text, autoRep);
+            QApplication::sendEvent(viewport_, &ev);
+        };
+        send(QEvent::KeyPress, Qt::Key_W, false, "w");
+        if (!viewport_->isHolding("color.drag-gamma")) bad << "W press not held";
+        send(QEvent::KeyRelease, Qt::Key_W, true, "w");
+        if (!viewport_->isHolding("color.drag-gamma")) bad << "auto-repeat release dropped the hold";
+        send(QEvent::KeyPress, Qt::Key_W, true, "w");
+        if (!viewport_->isHolding("color.drag-gamma")) bad << "auto-repeat press lost the hold";
+        QFocusEvent out(QEvent::FocusOut, Qt::OtherFocusReason);
+        QApplication::sendEvent(viewport_, &out);
+        if (viewport_->isHolding("color.drag-gamma")) bad << "focus-out left W held";
+        send(QEvent::KeyPress, Qt::Key_E, false, "e");
+        send(QEvent::KeyRelease, Qt::Key_E, false, "e");
+        if (viewport_->isHolding("color.drag-exposure")) bad << "E release left E held";
+        report("HOLD-KEYS", bad.isEmpty(), bad.isEmpty() ? QString("W held through auto-repeat, cleared on focus-out") : bad.join("; "));
+    }
+    {   // Player keys reach the focused viewport. A real US-layout '<' press (Shift+,) offers the
+        // shortcut map both Shift+Less and bare Less (the platform key mapper strips the Shift the
+        // glyph needs; Windows offers only bare Less), so '<' / '>' are bound bare. A synthetic
+        // event carries no native key, so Qt offers only its literal key+modifiers: send bare Less.
+        QStringList bad;
+        raise();
+        activateWindow();
+        settleFor(200);
+        // Launched from a terminal, macOS may refuse to activate the app; WidgetShortcut needs an
+        // active window, so force Qt's notion of it (test only).
+        if (!isActiveWindow()) {
+            QT_WARNING_PUSH
+            QT_WARNING_DISABLE_DEPRECATED
+            QApplication::setActiveWindow(this);
+            QT_WARNING_POP
+        }
+        viewport_->setFocus(Qt::OtherFocusReason);
+        settleFor(100);
+        if (QApplication::focusWidget() != viewport_) bad << "viewport has no focus";
+        auto press = [this](Qt::Key k, Qt::KeyboardModifiers m, const QString& text) {
+            QKeyEvent ev(QEvent::KeyPress, k, m, text);
+            QApplication::sendEvent(viewport_, &ev);
+            QKeyEvent up(QEvent::KeyRelease, k, m, text);
+            QApplication::sendEvent(viewport_, &up);
+        };
+        jefe::qt::setPlayDirection(+1);
+        press(Qt::Key_Less, Qt::NoModifier, "<");
+        if (jefe::qt::getPlayDirection() != -1) bad << "< did not reverse";
+        press(Qt::Key_Greater, Qt::NoModifier, ">");
+        if (jefe::qt::getPlayDirection() != +1) bad << "> did not go forward";
+        press(Qt::Key_Comma, Qt::NoModifier, ",");
+        if (jefe::qt::getPlayDirection() != -1) bad << ", did not reverse";
+        press(Qt::Key_Period, Qt::NoModifier, ".");
+        if (jefe::qt::getPlayDirection() != +1) bad << ". did not go forward";
+        const int loopBefore = jefe::qt::getLoopMode();
+        press(Qt::Key_9, Qt::NoModifier, "9");
+        if (jefe::qt::getLoopMode() != 1) bad << "9 did not set loop";
+        press(Qt::Key_8, Qt::NoModifier, "8");
+        if (jefe::qt::getLoopMode() != 0) bad << "8 did not set loop-once";
+        jefe::qt::setLoopMode(loopBefore);
+        // The LUT cube claims bare F (frame the cube) over the Global Fit while it has focus.
+        if (auto* cube = findChild<LutCloudWidget*>()) {
+            QKeyEvent ov(QEvent::ShortcutOverride, Qt::Key_F, Qt::NoModifier, "f");
+            ov.ignore();
+            QApplication::sendEvent(cube, &ov);
+            if (!ov.isAccepted()) bad << "LUT cube does not claim F";
+            QKeyEvent ovShift(QEvent::ShortcutOverride, Qt::Key_F, Qt::ShiftModifier, "F");
+            ovShift.ignore();
+            QApplication::sendEvent(cube, &ovShift);
+            if (ovShift.isAccepted()) bad << "LUT cube claims Shift+F";
+        } else {
+            bad << "no LUT cube";
+        }
+        report("PLAYER keys", bad.isEmpty(), bad.isEmpty() ? QString("< > , . 9 8 on the viewport; LUT cube claims F only") : bad.join("; "));
+    }
+    {   // Preset keys on the focused viewport: Editing's J / K / L and Return, then the 1.7 preset's
+        // '<' (play reverse) and hold L + Down / Up (next / previous LUT, not the track).
+        namespace sc = jefe::shortcuts;
+        sc::Registry& reg = sc::Registry::instance();
+        QStringList bad, ran;
+        const QMetaObject::Connection spy = connect(&reg, &sc::Registry::commandRan, this,
+                [&ran](const QString& id, sc::Category) { ran << id; });
+        viewport_->setFocus(Qt::OtherFocusReason);
+        settleFor(50);
+        auto send = [this](QEvent::Type t, Qt::Key k, const QString& text) {
+            QKeyEvent ev(t, k, Qt::NoModifier, text);
+            QApplication::sendEvent(viewport_, &ev);
+        };
+        auto press = [&](Qt::Key k, const QString& text) {
+            send(QEvent::KeyPress, k, text);
+            send(QEvent::KeyRelease, k, text);
+        };
+        if (jefe::qt::isPlaying()) jefe::qt::pausePlayback();
+        jefe::qt::setPlayDirection(-1);
+        ran.clear();
+        press(Qt::Key_L, "l");
+        if (!ran.contains("playback.jkl-forward") || !jefe::qt::isPlaying() || jefe::qt::getPlayDirection() != 1)
+            bad << QString("L: ran [%1] playing=%2 dir=%3").arg(ran.join(",")).arg(jefe::qt::isPlaying()).arg(jefe::qt::getPlayDirection());
+        press(Qt::Key_K, "k");
+        if (jefe::qt::isPlaying()) bad << "K did not pause";
+        ran.clear();
+        press(Qt::Key_Return, "\r");
+        if (!ran.contains("remote.chat-type")) bad << "Return did not run remote.chat-type";
+        if (!jefe::qt::isRemoteConnected() && jefe::qt::remoteChatModeActive()) bad << "Return started chat while not connected";
+        jefe::qt::remoteChatCancel();
+        // Composing: the viewport claims Return (it sends the message) instead of the command.
+        jefe::qt::remoteChatBegin();
+        QKeyEvent ovReturn(QEvent::ShortcutOverride, Qt::Key_Return, Qt::NoModifier, "\r");
+        ovReturn.ignore();
+        QApplication::sendEvent(viewport_, &ovReturn);
+        if (!ovReturn.isAccepted()) bad << "chat mode does not claim Return";
+        jefe::qt::remoteChatCancel();
+
+        reg.pinPreset(QStringLiteral("classic"));
+        press(Qt::Key_Less, "<");
+        if (!jefe::qt::isPlaying() || jefe::qt::getPlayDirection() != -1) bad << "classic < did not play reverse";
+        press(Qt::Key_Less, "<");
+        if (jefe::qt::isPlaying()) bad << "classic < again did not stop";
+        jefe::qt::setPlayDirection(+1);
+        const int track0 = jefe::qt::getTrackOnPlate(jefe::qt::getActivePlate());
+        const int lut0 = jefe::qt::getLUTOnActivePlate();
+        ran.clear();
+        send(QEvent::KeyPress, Qt::Key_L, "l");
+        if (!viewport_->isHolding("plate.lut-hold")) bad << "L not held";
+        press(Qt::Key_Down, QString());
+        const int lutDown = jefe::qt::getLUTOnActivePlate();
+        press(Qt::Key_Up, QString());
+        send(QEvent::KeyRelease, Qt::Key_L, "l");
+        if (!jefe::qt::getLutNames().empty() && lutDown == lut0) bad << "L+Down did not change the LUT";
+        if (jefe::qt::getLUTOnActivePlate() != lut0) bad << "L+Down, L+Up did not return to the LUT";
+        if (jefe::qt::getTrackOnPlate(jefe::qt::getActivePlate()) != track0) bad << "L+Up/Down changed the track";
+        if (ran.contains("plate.track-prev") || ran.contains("plate.track-next")) bad << "L+Up/Down ran " + ran.join(",");
+        jefe::qt::applyLUTToActivePlate(lut0);
+        ran.clear();
+        press(Qt::Key_Up, QString());
+        if (!ran.contains("plate.track-prev")) bad << "Up without L did not run plate.track-prev";
+        jefe::qt::showTrackOnActive(track0 < 0 ? 0 : track0);
+        disconnect(spy);
+        reg.pinPreset(QStringLiteral("editing"));
+        report("PRESET keys", bad.isEmpty(), bad.isEmpty() ? QString("J/K/L, Return; classic < and hold L + Down/Up (%1 LUTs)").arg(jefe::qt::getLutNames().size()) : bad.join("; "));
+    }
+    jefe::shortcuts::Registry::instance().restore(keysBefore);
+    if (seeded)
+        report("SEED restored", jefe::shortcuts::Registry::instance().key("playback.play-pause") == QKeySequence("P"),
+               "the seeded Play/Pause override is back after the pinned checks");
+    {   // Bridge calls behind the brought-back 1.7 keys; every changed state is put back.
+        QStringList bad;
+        // R is a solo toggle (R alone, or back to RGB), so one press flips G and B, not R.
+        const bool g0 = jefe::qt::getChannelOnActive(1);
+        const bool b0 = jefe::qt::getChannelOnActive(2);
+        jefe::qt::toggleChannelOnActive(0);
+        const bool g1 = jefe::qt::getChannelOnActive(1);
+        const bool soloR = jefe::qt::getChannelOnActive(0) && !g1 && !jefe::qt::getChannelOnActive(2) && !jefe::qt::getChannelOnActive(3);
+        jefe::qt::toggleChannelOnActive(0);
+        if (g1 == g0 && !soloR) bad << "R toggle changed nothing";
+        if (!soloR && g0) bad << "R toggle did not solo R";
+        if (jefe::qt::getChannelOnActive(1) != g0 || jefe::qt::getChannelOnActive(2) != b0) bad << "R toggle twice did not return";
+        const int track0 = jefe::qt::getTrackOnPlate(jefe::qt::getActivePlate());
+        jefe::qt::showTrackOnActive(2);
+        if (jefe::qt::getTrackOnPlate(jefe::qt::getActivePlate()) != 2) bad << "showTrackOnActive(2)";
+        jefe::qt::showTrackOnActive(track0 < 0 ? 0 : track0);
+        const int lut0 = jefe::qt::getLUTOnActivePlate();
+        jefe::qt::scrollLUTOnActive(+1);
+        const int lutUp = jefe::qt::getLUTOnActivePlate();
+        jefe::qt::scrollLUTOnActive(-1);
+        if (jefe::qt::getLutNames().size() > 1 && lutUp == lut0) bad << "LUT did not scroll";
+        if (jefe::qt::getLUTOnActivePlate() != lut0) bad << "LUT scroll +1 -1 did not return";
+        jefe::qt::applyLUTToActivePlate(lut0);
+        const int plate = jefe::qt::getActivePlate();
+        const auto stack0 = jefe::qt::getFXStackXmlOnPlate(plate);
+        jefe::qt::clearFXStackOnPlate(plate);
+        if (!jefe::qt::getAvailableFXNames().empty()) {
+            jefe::qt::addFXToActivePlate(0);
+            const size_t one = jefe::qt::getFXStackOnPlate(plate).size();
+            jefe::qt::saveFXFavoriteFromActive(4);
+            jefe::qt::clearFXStackOnPlate(plate);
+            jefe::qt::loadFXFavoriteToActive(4);
+            const size_t loaded = jefe::qt::getFXStackOnPlate(plate).size();
+            jefe::qt::appendFXFavoriteToActive(4);
+            const size_t appended = jefe::qt::getFXStackOnPlate(plate).size();
+            if (one != 1 || loaded != 1 || appended != 2)
+                bad << QString("FX favourite sizes %1/%2/%3, wanted 1/1/2").arg(one).arg(loaded).arg(appended);
+            jefe::qt::clearFXStackOnPlate(plate);
+            jefe::qt::saveFXFavoriteFromActive(4);   // slot 4 back to empty (in-memory only)
+        } else {
+            bad << "no FX loaded";
+        }
+        jefe::qt::setFXStackXmlOnPlate(plate, stack0);
+        report("BROUGHT-BACK", bad.isEmpty(), bad.isEmpty() ? QString("channel toggle, show track, LUT scroll, FX favourites") : bad.join("; "));
+    }
+    {   // CC-FAV-FILE: saving a colour favourite (key or View menu, the same registry action) writes
+        // the favourites file. The file path points at a temp dir and the in-memory favourites
+        // are put back from a copy, so the user's favourites file is never read or written here.
+        namespace sc = jefe::shortcuts;
+        QStringList bad;
+        QTemporaryDir favDir;
+        const std::string before = (favDir.path() + "/before.jcs").toStdString();
+        const QString path = favDir.path() + "/favorites.jcs";
+        if (!favDir.isValid() || !jefe::qt::saveFavoritesFile(before)) {
+            bad << "cannot snapshot the favourites";
+        } else {
+            jefe::qt::setFavoritesFilePathForTest(path.toStdString());
+            // The registry owns the actions, so look in the menu rather than among our children.
+            QMenu* favMenu = findChild<QMenu*>(QStringLiteral("menu.view.ccfavorites"));
+            auto inMenu = [favMenu](const char* name) -> QAction* {
+                if (favMenu)
+                    for (QAction* a : favMenu->actions())
+                        if (a->objectName() == QLatin1String(name)) return a;
+                return nullptr;
+            };
+            QAction* menuSave = inMenu("menu.view.ccfav.save.4");
+            QAction* regSave = sc::Registry::instance().action("color.cc-fav-save-5");
+            QAction* menuLoad = inMenu("menu.view.ccfav.load.0");
+            if (!menuSave || menuSave != regSave) bad << "Save to Slot 5 is not the registry's color.cc-fav-save-5";
+            if (!menuLoad || menuLoad != sc::Registry::instance().action("color.cc-fav-apply-1"))
+                bad << "Load Slot 1 is not the registry's color.cc-fav-apply-1";
+            if (regSave && regSave->shortcut().isEmpty()) bad << "save action has no key";
+            if (regSave) regSave->trigger();
+            settle();
+            if (!QFile::exists(path) || QFileInfo(path).size() == 0) bad << "favourites file not written";
+            if (!statusBar()->currentMessage().contains("favorite 5")) bad << "no status message: " + statusBar()->currentMessage();
+            jefe::qt::setFavoritesFilePathForTest(std::string());
+            jefe::qt::loadCCFavoritesFile(before);   // in-memory favourites as they were
+        }
+        report("CC-FAV-FILE", bad.isEmpty(), bad.isEmpty() ? QString("save action wrote the file; menu items are the registry actions") : bad.join("; "));
+    }
+    {   // FX-FAV-FILE: saving an FX favourite writes it to the favourites file, and reading the
+        // file back (what startup does after the FX autoload) restores it. Temp file and a
+        // snapshot of the in-memory favourites, as in CC-FAV-FILE.
+        QStringList bad;
+        QTemporaryDir favDir;
+        const std::string before = (favDir.path() + "/before.jcs").toStdString();
+        const QString path = favDir.path() + "/favorites.jcs";
+        const int plate = jefe::qt::getActivePlate();
+        const auto stack0 = jefe::qt::getFXStackXmlOnPlate(plate);
+        QAction* fxSave = jefe::shortcuts::Registry::instance().action("fx.fav-save-5");
+        if (!favDir.isValid() || !jefe::qt::saveFavoritesFile(before)) {
+            bad << "cannot snapshot the favourites";
+        } else if (jefe::qt::getAvailableFXNames().empty()) {
+            bad << "no FX loaded";
+        } else if (!fxSave) {
+            bad << "no fx.fav-save-5 action";
+        } else {
+            jefe::qt::setFavoritesFilePathForTest(path.toStdString());
+            jefe::qt::clearFXStackOnPlate(plate);
+            jefe::qt::addFXToActivePlate(0);
+            fxSave->trigger();
+            settle();
+            QFile f(path);
+            const QString text = f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+            if (text.count("<favoriteStack") != 5) bad << QString("file has %1 FX favourites, wanted 5").arg(text.count("<favoriteStack"));
+            jefe::qt::clearFXStackOnPlate(plate);
+            jefe::qt::saveFXFavoriteFromActive(4);          // slot 5 empty in memory only
+            if (!jefe::qt::loadFXFavoritesFile(path.toStdString())) bad << "file did not load";
+            jefe::qt::loadFXFavoriteToActive(4);
+            if (jefe::qt::getFXStackOnPlate(plate).size() != 1)
+                bad << QString("slot 5 after reload has %1 FX, wanted 1").arg(jefe::qt::getFXStackOnPlate(plate).size());
+            jefe::qt::setFavoritesFilePathForTest(std::string());
+            jefe::qt::loadCCFavoritesFile(before);
+            jefe::qt::loadFXFavoritesFile(before);         // in-memory favourites as they were
+        }
+        jefe::qt::setFXStackXmlOnPlate(plate, stack0);
+        report("FX-FAV-FILE", bad.isEmpty(), bad.isEmpty() ? QString("save key wrote slot 5; reading the file restored it") : bad.join("; "));
+    }
+    {   // BANNER: the first-launch keyboard-preset bar. QSettings goes to a temp ini and the registry
+        // is snapshotted, so the user's own Shortcuts/preset and keys are untouched.
+        namespace sc = jefe::shortcuts;
+        sc::Registry& reg = sc::Registry::instance();
+        const sc::Registry::Snapshot snap = reg.snapshot();
+        const QString dir = QDir::tempPath() + QStringLiteral("/jefe-banner-test-") +
+                            QUuid::createUuid().toString(QUuid::Id128);
+        QDir().mkpath(dir);
+        const QSettings::Format oldFmt = QSettings::defaultFormat();
+        const QString oldIniPath = sc::iniUserScopePath();
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir);
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QStringList bad;
+        auto stored = []() { return QSettings().value("Shortcuts/preset").toString(); };
+        auto clear = []() { QSettings s; s.remove("Shortcuts/preset"); s.sync(); };
+        clear();
+        if (!ShortcutsBanner_Qt::shouldShow(QSettings(), false)) bad << "unset preset should show";
+        if (ShortcutsBanner_Qt::shouldShow(QSettings(), true)) bad << "test run should not show";
+        for (const char* name : {"classic", "keep", "customize"}) {
+            clear();
+            reg.setPreset(QStringLiteral("editing"));
+            {   // A stored custom key: a switch to 1.7 drops it, and it must not come back next launch.
+                reg.setOverride("playback.play-pause", QKeySequence("Ctrl+Alt+Q"));
+                QSettings s;
+                reg.save(s);
+                s.remove("Shortcuts/preset");   // still a first launch
+                s.sync();
+            }
+            ShortcutsBanner_Qt banner;
+            banner.show();
+            bool customized = false;
+            connect(&banner, &ShortcutsBanner_Qt::customizeRequested, &banner, [&]() { customized = true; });
+            auto* b = banner.findChild<QPushButton*>(QStringLiteral("shortcuts.banner.") + name);
+            if (!b) { bad << QStringLiteral("no %1 button").arg(name); continue; }
+            b->click();
+            const QString want = QString::fromLatin1(name) == "classic" ? "classic" : "editing";
+            if (stored() != want) bad << QStringLiteral("%1 stored '%2'").arg(name, stored());
+            if (reg.preset() != want) bad << QStringLiteral("%1 registry '%2'").arg(name, reg.preset());
+            if (banner.isVisible()) bad << QStringLiteral("%1 left the bar visible").arg(name);
+            if (customized != (QString::fromLatin1(name) == "customize")) bad << QStringLiteral("%1 customizeRequested=%2").arg(name).arg(customized);
+            if (ShortcutsBanner_Qt::shouldShow(QSettings(), false)) bad << QStringLiteral("%1 still asks").arg(name);
+            const bool keptStored = QSettings().contains("Shortcuts/overrides/playback.play-pause");
+            if (keptStored != (QString::fromLatin1(name) != "classic"))
+                bad << QStringLiteral("%1 stored override present=%2").arg(name).arg(keptStored);
+            reg.clearOverride("playback.play-pause");
+        }
+        {   // Preferences can open on the Shortcuts section.
+            PreferencesWindow_Qt dlg(this);
+            QListWidget* sidebar = dlg.findChild<QListWidget*>();
+            if (!dlg.showSection("prefs.shortcuts.page") || !sidebar || sidebar->currentItem()->text() != "Shortcuts")
+                bad << "showSection(Shortcuts) did not select the page";
+            dlg.cancelForTest();
+        }
+        QSettings::setDefaultFormat(oldFmt);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, oldIniPath);
+        if (sc::iniUserScopePath() != oldIniPath) bad << "QSettings ini path not restored";
+        reg.restore(snap);
+        QDir(dir).removeRecursively();
+        report("BANNER", bad.isEmpty(), bad.isEmpty() ? QString("shouldShow, 3 buttons write+apply the preset, Preferences opens on Shortcuts") : bad.join("; "));
     }
     pm->setMode(pl::PlateMode::Visible);
     layout(FRAMINGSINGLE_ID);
@@ -3506,8 +4252,11 @@ void MainWindow_Qt::renderSummaryThumbnails(const std::vector<jefe::qt::SessionM
         }
         return done();
     };
+    // A track is ready once it has its frame list: a render force-loads any frame, resident or not.
+    // One event-loop turn per track keeps the GUI responsive.
     auto waitForTrackFrame = [&](int track) {
-        return waitUntil([track] { return jefe::qt::getTrackTimelineState(track).loadedCount > 0; }, 5000);
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+        return waitUntil([track] { return jefe::qt::getTrackTimelineState(track).numFrames > 0; }, 5000);
     };
     // Whether @a frame of @a track can be rendered: a frame the loader hasn't reached gets the load restarted at it, and a wait,
     // except where that restart would be announced to remote peers.
@@ -3588,7 +4337,7 @@ void MainWindow_Qt::renderSummaryThumbnails(const std::vector<jefe::qt::SessionM
                 const QString file = QString::fromStdString(jefe::qt::previewRenderFilename(p));
                 int rendered = 0;
                 viewport_->makeCurrent();
-                quietly([&] { rendered = jefe::qt::triggerSyncRender(p); });   // renders seek the playhead
+                quietly([&] { rendered = jefe::qt::triggerSyncRender(p); });   // renders read their frame without moving the playhead
                 viewport_->doneCurrent();
                 const QImage thumb(file);
                 if (rendered == 1 && !thumb.isNull()) {
@@ -3787,8 +4536,10 @@ int MainWindow_Qt::runHeadlessSummaryTest(const QString& imagePath) {
     const QString seqFirst = writeSequence(work + "/seq", "shot", 6, 210);
     check(saveStrokes(seqFirst, "Lead", {2, 5}), "sequence sidecar saved");
     loadFileIntoPlate(2, seqFirst);
+    // The whole sequence loads: frames outside the shortest-track loop limits
+    // (frame 1 here, the image tracks are one frame) still load when they fit.
     check(pumpUntil([] { return jefe::qt::getTrackTimelineState(2).loadedCount >= 6; }, 5000),
-          "the sequence loads all six frames");
+          "the sequence loads");
 
     // The user's playlist state: the current tracks kept as playlist item 0
     // and loaded from it, so item 0 is selected and armed for auto-advance.
@@ -3802,15 +4553,15 @@ int MainWindow_Qt::runHeadlessSummaryTest(const QString& imagePath) {
           }, 5000),
           "the tracks reload from playlist item 0");
 
-    // As if the loader had been started at frame 4 (Alt+click on the timeline):
-    // frames 1-3 were never reached, so a forced render of frame 2 has no load parameters.
-    viewport_->makeCurrent();
-    const bool restarted = jefe::qt::restartTrackLoadAtFrame(2, 4, true);
-    viewport_->doneCurrent();
-    check(restarted, "the sequence's load restarts at frame 4");
-    check(pumpUntil([] { return jefe::qt::isTrackFrameReady(2, 6); }, 5000) &&
-          jefe::qt::isTrackFrameReady(2, 5) && !jefe::qt::isTrackFrameReady(2, 2),
-          "fixture: frame 5 is loaded, frame 2 has not been reached");
+    // Frames the cache doesn't hold still render; a frame outside the track never does, and the
+    // export must not wait for it.
+    check(jefe::qt::isTrackFrameReady(2, 2) && jefe::qt::restartTrackLoadAtFrame(2, 2, true),
+          "a frame of the sequence can be rendered whether or not it is resident");
+    QElapsedTimer outside;
+    outside.start();
+    check(!jefe::qt::isTrackFrameReady(2, 9) && !jefe::qt::restartTrackLoadAtFrame(2, 9, true) &&
+              outside.elapsed() < 100,
+          "a frame outside the sequence is refused at once");
 
     // What the export must put back: a frame other than the first, an in/out
     // range inside the sequence, the playlist selection, Recent Sessions and the tracks.
@@ -3860,12 +4611,21 @@ int MainWindow_Qt::runHeadlessSummaryTest(const QString& imagePath) {
     });
 
     setUserState();
+    // As if the cache evicted everything: the export waits for each track's first frame (pumping
+    // events, where the re-entrant export lands) and still renders every note's frame.
+    viewport_->makeCurrent();
+    int evicted = 0;
+    for (int t = 0; t < 3; ++t) evicted += jefe::qt::evictTrackFrames(t);
+    viewport_->doneCurrent();
+    check(evicted >= 3 && jefe::qt::getTrackTimelineState(0).loadedCount == 0 &&
+              jefe::qt::getTrackTimelineState(2).loadedCount == 0,
+          "fixture: every track's frames evicted");
     check(exportReviewSummary(pdf, &stats, &msg), "PDF summary exported");
     printf("SUMMARY-TEST pdf: %s thumbs=%d thumbfail=%d\n", qPrintable(msg), stats.thumbs, stats.thumbFail);
     // Two entries on the image (all frames, frame 1) and frames 2 and 5 of the
-    // sequence -- frame 2 only renders once the export has loaded it.
+    // sequence, none of them resident when the export started.
     check(stats.thumbs == 4 && stats.thumbFail == 0,
-          "one thumbnail per frame entry, including a frame the loader had not reached; none failed");
+          "one thumbnail per frame entry, including frames that were not resident; none failed");
     const QByteArray pdfBytes = readBytes(pdf);
     check(pdfBytes.startsWith("%PDF-") && pdfBytes.trimmed().endsWith("%%EOF"), "PDF file is complete");
     check(!QFile::exists(pdf + ".partial"), "no partial PDF left");
@@ -4669,13 +5429,14 @@ void MainWindow_Qt::loadFileIntoPlate(int plateIdx, const QString& path,
             "*.tif", "*.TIF", "*.tiff", "*.TIFF",
             "*.tga", "*.TGA",
             "*.bmp", "*.BMP",
+            "*.mov", "*.MOV", "*.mp4", "*.MP4", "*.mxf", "*.MXF",
         };
         QDir dir(resolved);
         const QStringList entries =
             dir.entryList(kImageFilters, QDir::Files, QDir::Name);
         if (entries.isEmpty()) {
             statusBar()->showMessage(
-                QString("No image files in %1").arg(resolved), 5000);
+                QString("No image or movie files in %1").arg(resolved), 5000);
             return;
         }
         resolved = dir.absoluteFilePath(entries.first());
@@ -4826,6 +5587,7 @@ void MainWindow_Qt::autoloadStep() {
         // FX list fully populated — sortFXs + rebuildFXHashMap once,
         // then health-check counts.
         jefe::qt::finalizeFXLoad();
+        jefe::qt::loadFXFavoritesFile(jefe::qt::getFavoritesFilePath());
         viewport_->doneCurrent();
         autoloadPhase_ = AutoloadPhase::Done;
 
@@ -4864,7 +5626,7 @@ QMessageBox* MainWindow_Qt::makeAboutBox() {
     // informative text.
     // Hardcoded copy of JEFE_VERSION (gfcStructures.h pulls glad, which can't share a TU with QtGui on macOS);
     // keep in sync with that define and CMakeLists.txt's project() VERSION.
-    box->setText(tr("JefeCheck %1").arg(QStringLiteral("1.7.0")));
+    box->setText(tr("JefeCheck %1").arg(QStringLiteral("2.0.0")));
     box->setInformativeText(
         tr("<p>Frame review, playback and color correction for film and TV.</p>"
            "<p>By Daniel Gollas<br>"

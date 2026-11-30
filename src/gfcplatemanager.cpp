@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include "gfcplatemanager.h"
 #include "gfcPlateLayout.h"
 #include <algorithm>
@@ -36,6 +37,8 @@ gfcPlateManager::gfcPlateManager() : myGUI(nullptr) {
     activeQuad=0;
     framingMode=FRAMINGSINGLE_ID;
     showHelp=false;
+    // FALLBACK only: the Qt build replaces this at startup with text generated from the
+    // shortcut registry (jefe::shortcuts::buildHelpText -> jefe::qt::setHelpMessage).
     // Keep in sync with the Qt key bindings (MainWindow_Qt ctor bindPlateAction /
     // bindLayout; GlViewport_Qt::keyPressEvent and mouse handlers).
     // "Mod" is the platform's command key (Qt::CTRL: Cmd on macOS, Ctrl elsewhere), filled
@@ -1659,11 +1662,14 @@ void gfcPlateManager::renderPlate(gfcRenderParams params, std::vector<std::strin
         return;
 
     gfcPlate* ptrToPlate=&plates[params.quadrant];
+    // A render is not a seek: the cache window stays at the playhead (forced loads decode the
+    // rendered frames), and the playhead goes back afterwards.
+    const int savedFrame=playbackManager.getCurrentFrame();
 
     for ( int i=params.from; i<=params.to;i++ ) {
 
         ptrToPlate->forRender=true;
-        playbackManager.setCurrentFrame(i);
+        playbackManager.setRenderFrame(i);
         params.frame=i;
         params.filename=CreateRenderFilename ( params );
 
@@ -1678,6 +1684,8 @@ void gfcPlateManager::renderPlate(gfcRenderParams params, std::vector<std::strin
 
         if ( stopRendering) break;
     }
+    playbackManager.setRenderFrame(savedFrame);
+    setChanged();
 
     printf ( "Done rendering\n\a" );
     stopRendering=true;

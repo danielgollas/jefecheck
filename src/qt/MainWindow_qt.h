@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // JefeCheck's Qt shell window. Single QMainWindow with:
 //   - Native menu bar (macOS pulls into system menu bar by default)
 //   - Central GlViewport_Qt
@@ -77,6 +78,8 @@ public:
     // happen on the calling thread), and refreshes the status bar.
     // Used by --open-file at startup and by drag-and-drop at runtime.
     void loadFileIntoPlate(int plateIdx, const QString& path);
+    // Load a .jpl into the Playlist panel (File > Open Playlist, --open-playlist).
+    void openPlaylistPath(const QString& path);
 
     /**
      * After media changes on a plate, pull that footage's notes out of their
@@ -211,6 +214,24 @@ public:
     // regression where renders dropped the super-shader (CC + LUT).
     int runHeadlessCCTest(const QString& imagePath);
 
+    // Headless movie colour proof (--video-colour-test <dir>). Generates the
+    // SMPTE-bars test clips into dir, loads each into plate 0, renders frame 3
+    // and compares it with the bars' RGB truth on the bars' interiors: the
+    // 10-bit ProRes clip at 16 bits, the 601/full, untagged and odd-sized
+    // clips at 8 bits, plus the filmstrip thumbnail and 16-bit ramp precision.
+    // Prints VIDEO-COLOUR-TEST PASS|FAIL; returns 0 on pass, 2 on fail.
+    int runHeadlessVideoColourTest(const QString& dir);
+
+    // Headless movie throughput (--video-perf-test <movie>). Loads the movie
+    // into plate 0 at the default depth, times decode+upload until every frame
+    // is resident (or loading stops at the memory limit), then plays 5 s and
+    // reads the measured FPS. PASS when load >= 24 fps and playback is within
+    // 2% of the target rate; returns 0 on pass, 2 on fail.
+    int runHeadlessVideoPerfTest(const QString& movie);
+
+    // Decode/upload benchmark (--upload-bench <dir>): see jefe::qt::runUploadBench.
+    int runHeadlessUploadBench(const QString& dir);
+
     // Headless multiplate FX state-leak probe (--fx-multitest <image>). Loads
     // the image into plates 0 and 1, side-by-side (FRAMINGDOUBLE), grabs the
     // on-screen framebuffer, then adds an FX to plate 0 ONLY and grabs again.
@@ -230,7 +251,19 @@ public:
     // arrangement, the title bar (mini-map, buttons, drag) and mode menus, then the dock shapes
     // (side, floating, re-dock), the Timeline height and the remote sync. With
     // outDir it saves and checks a screenshot matrix there. Returns 0 on PASS, 2 on FAIL.
+    // First-launch keyboard-preset bar above the viewport (no-op for test runs or a stored choice).
+    void maybeShowShortcutsBanner(bool isTestRun);
     int runHeadlessPlateManagerTest(const QString& shotsDir = QString());
+
+    // --shortcuts-focus-test [--real-keys]: proves keys fire only where they should. Text
+    // fields, the playlist list and chat mode keep their keys; the viewport and a floated
+    // Timeline's scrubber get Player keys. --real-keys adds one real keystroke through
+    // System Events (needs Accessibility). Returns 0 on PASS, 2 on FAIL.
+    int runHeadlessShortcutsFocusTest(bool realKeys = false);
+    // --shortcuts-page-test [outDir]: drives Preferences -> Shortcuts in process (search,
+    // capture, conflicts, reset dot, preset switch, import / export, reject). Saves page
+    // grabs to outDir. Returns 0 on PASS, 2 on FAIL.
+    int runHeadlessShortcutsPageTest(const QString& outDir);
 
     // Width a bottom/top Plate Manager row may fill: the window width, less the
     // Timeline's minimum width (and a gap) when the Timeline shares the strip
@@ -251,6 +284,11 @@ public:
      */
     void repaintViewportNow();
 
+    /** Skip the "open Load Window at startup" preference for this launch.
+     *  Call before the event loop starts; main() does when footage was named
+     *  on the command line, so the modal doesn't cover files already loading. */
+    void suppressStartupLoadWindow() { suppressStartupLoadWindow_ = true; }
+
 protected:
     void closeEvent(QCloseEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
@@ -261,6 +299,8 @@ private slots:
     void onLoadWindowDropForwarded(int plateIdx, const QString& path);
 
 private:
+    void openPreferences(const QString& section = QString());
+    class ShortcutsBanner_Qt* shortcutsBanner_ = nullptr;
     void buildMenuBar();
     void buildDocks();
     void restoreLayout();
@@ -288,12 +328,12 @@ private:
     void rebuildRecentSessionsMenu();
     // Playlist open + recent list.
     void doOpenPlaylist();
-    void openPlaylistPath(const QString& path);   // load .jpl + refresh/raise dock
     void rebuildRecentPlaylistsMenu();
     void updateSessionTitle();
     void maybeRestoreSessionAtStartup();
     void toggleHideControls();
     bool controlsHidden_ = false;
+    bool suppressStartupLoadWindow_ = false;   // set by main() when --open-file names footage
     QString currentSessionPath_;
     QString packageTitle_;   // the open review package's file name, when the session came from one
     QString packageCacheRoot_;   // override for where openReviewPackage extracts (tests)
@@ -347,6 +387,7 @@ private:
     NotesPanel_Qt* notesPanelWidget_ = nullptr;
     QLabel* layoutStatusLabel_ = nullptr;
     QLabel* trackStatusLabel_ = nullptr;
+    QLabel* timecodeStatusLabel_ = nullptr;
     QLabel* loadedStatusLabel_ = nullptr;
     QLabel* startupStatusLabel_ = nullptr;
     QTimer* playbackTimer_ = nullptr;

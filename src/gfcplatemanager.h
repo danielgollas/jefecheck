@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 #ifndef GFCPLATEMANAGER_H
 #define GFCPLATEMANAGER_H
 
@@ -271,6 +272,7 @@ public:
 	void clearAllHistogramCache();
 	void setHistogramQuality(int whichOne, int quality);
 	void setHistogramQuality(int quality);
+	void setHelpMessage(const std::string& text) { helpMessage = text; }
 	
 private:
     

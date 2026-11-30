@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Timeline + transport dock content. Top row is the transport bar
 // (rewind / step-back / play-pause / step-fwd / fast-fwd / loop mode /
 // frame counter / in / out / FPS). Bottom is a custom scrubber widget
@@ -43,6 +44,7 @@ signals:
     // already clamped to [from, to]; the parent panel forwards it to
     // playbackManager.setCurrentFrame.
     void seek(int frame);
+    void loadFrom(int frame);   // Alt/Option-click: load every track from this frame
 
 protected:
     void paintEvent(QPaintEvent* e) override;
@@ -52,6 +54,7 @@ protected:
 private:
     int frameFromX(int x) const;
     int xFromFrame(int frame) const;
+    bool loadFromClick_ = false;   // an Alt-click press: the drag after it does not scrub
 
     int from_ = 1;
     int to_ = 1;
@@ -67,6 +70,7 @@ public:
     // the bridge; cache-compare and repaint only on change. Driven from
     // TimelinePanel_Qt::refreshFromPlayback. Cheap when idle.
     void refresh();
+    int firstThumbnailDrawn(int track) const { return firstThumbDrawn_[track]; }
 
 protected:
     void paintEvent(QPaintEvent* e) override;
@@ -85,11 +89,26 @@ private:
     QPixmap thumbPixmap(int track, int frameIndex);   // fetch+cache
     void paintFilmstrip(QPainter& p, int track, int laneY, int laneH,
                         const jefe::qt::TrackTimelineState& s);
+    // Thin waveform strip (peak per pixel column) inside `strip`; dim when muted.
+    void paintWaveform(QPainter& p, int track, const QRect& strip,
+                       const jefe::qt::TrackTimelineState& s);
+    // Speaker toggle rect (right of the track letter); empty when the track has no audio.
+    QRect speakerRect(int track, const jefe::qt::TrackTimelineState& s) const;
+    void paintLaneLabel(QPainter& p, const QFontMetrics& fm, int track, int x, int baseline,
+                        int maxRight, const jefe::qt::TrackTimelineState& s) const;
+
+    // Cached peak summaries; refetched only when audioPeaksVersion changes.
+    std::array<jefe::qt::WaveformPeaks, 4> waves_{};
 
     int from_ = 1;
     int to_ = 1;
     int current_ = 1;
     std::array<jefe::qt::TrackTimelineState, 4> states_{};
+    // Loaded runs per track (1-based inclusive timeline frames), refetched only
+    // when a track's loadedVersion or offset moves.
+    std::vector<std::pair<int, int>> segments_[4];
+
+    std::array<int, 4> firstThumbDrawn_{{-1, -1, -1, -1}};   // per paint, for the test hook
 
     // Cached thumbnail pixmaps, keyed by (track << 24) | frameIndex.
     QHash<int, QPixmap> thumbCache_;
@@ -107,6 +126,14 @@ class TimelinePanel_Qt : public QWidget {
     Q_OBJECT
 public:
     explicit TimelinePanel_Qt(QWidget* parent = nullptr);
+
+    // The two painted widgets that take Player-scope shortcuts (transport keys).
+    TimelineScrubber_Qt* scrubber() const { return scrubber_; }
+    TimelineTracks_Qt* tracks() const { return tracks_; }
+    // Click focus for the scrubber and tracks, so Player keys reach them, only while the dock
+    // floats. Docked they take none: the viewport keeps focus through a scrub, and with it the
+    // W/E/Q/D/S hold drags, Return-to-chat and Escape.
+    void setTakesKeyFocus(bool on);
 
 public slots:
     // Pulls current frame, in/out, range, FPS, loop mode, playing state
@@ -130,6 +157,7 @@ private:
     QSpinBox* outSpin_ = nullptr;
     QDoubleSpinBox* fpsSpin_ = nullptr;
     QPushButton* thumbsBtn_ = nullptr;
+    QPushButton* rollingCache_ = nullptr;   // rolling cache on/off (circular-arrow toggle)
 
     // Last-seen playback values; refreshFromPlayback compares against
     // these and skips widget setters when nothing changed. Without this

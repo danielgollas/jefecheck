@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include "PreferencesWindow_qt.h"
 #include "qticons.h"
 
@@ -5,17 +6,21 @@
 #include "../gfcTextRenderer.h"
 #include "../UIConstants.h"
 #include "qt_prefs_persist.h"
+#include "ShortcutsPage_qt.h"
 
 #include <QCheckBox>
 #include <QTimer>
 #include <QColorDialog>
 
+#include <algorithm>
 #include <functional>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -36,6 +41,29 @@
 
 extern gfcSettings sett;
 
+void PreferencesWindow_Qt::onDone() {
+    writeTextPrefs();                // Text/* (deferred persistence — see header)
+    jefe::qt::writePreferences();    // everything else, shortcut preset and overrides included
+    accept();
+}
+
+void PreferencesWindow_Qt::reject() {
+    sett = *sett_backup_;            // revert live mutations
+    jefe::shortcuts::Registry::instance().restore(*shortcuts_backup_);
+    jefe::qt::applyTextPrefs();      // revert live text-renderer edits (Text/* QSettings are
+                                     // untouched; this reapplies the pre-dialog state)
+    emit viewportRepaintRequested(); // paint the reverted state before closing
+    QDialog::reject();
+}
+
+QSize PreferencesWindow_Qt::initialSize(const QSize& available, int contentHeight) {
+    // 940 wide: room for the Shortcuts page's keyboard map above its list.
+    const QSize preferred(940, std::max(660, contentHeight));
+    if (!available.isValid() || available.isEmpty()) return preferred;
+    // 40 x 60 spare for the window frame and title bar.
+    return preferred.boundedTo(available - QSize(40, 60)).expandedTo(QSize(320, 240));
+}
+
 PreferencesWindow_Qt::PreferencesWindow_Qt(QWidget* parent) : QDialog(parent) {
     setWindowTitle("Preferences");
     setObjectName("preferences.dialog");
@@ -50,11 +78,12 @@ PreferencesWindow_Qt::PreferencesWindow_Qt(QWidget* parent) : QDialog(parent) {
     )");
     setAccessibleName("Preferences");
     setModal(true);
-    resize(640, 480);
 
     // Snapshot the live settings on open so Cancel can restore them verbatim
     // — pages below mutate `sett` directly as the user edits.
     sett_backup_ = std::make_unique<gfcSettings>(sett);
+    shortcuts_backup_ = std::make_unique<jefe::shortcuts::Registry::Snapshot>(
+        jefe::shortcuts::Registry::instance().snapshot());
 
     sidebar_ = new QListWidget(this);
     sidebar_->setFixedWidth(140);
@@ -77,6 +106,7 @@ PreferencesWindow_Qt::PreferencesWindow_Qt(QWidget* parent) : QDialog(parent) {
     buildFormatsPage();
     buildSearchPathsPage();
     buildRemotePage();
+    addPage(tr("Shortcuts"), new ShortcutsPage_Qt(this));  // objectName prefs.shortcuts.page
 
     sidebar_->setCurrentRow(0);
 
@@ -86,19 +116,8 @@ PreferencesWindow_Qt::PreferencesWindow_Qt(QWidget* parent) : QDialog(parent) {
     buttons->button(QDialogButtonBox::Save)->setText("Done");
     buttons->button(QDialogButtonBox::Save)->setObjectName("preferences.done.button");
     buttons->button(QDialogButtonBox::Cancel)->setObjectName("preferences.cancel.button");
-    connect(buttons, &QDialogButtonBox::accepted, this, [this]() {
-        writeTextPrefs();                // Text/* (deferred persistence — see header)
-        jefe::qt::writePreferences();   // real persistence (was a no-op)
-        accept();
-    });
-    connect(buttons, &QDialogButtonBox::rejected, this, [this]() {
-        sett = *sett_backup_;           // revert live mutations
-        jefe::qt::applyTextPrefs();     // revert live text-renderer edits (Text/*
-                                         // QSettings are untouched; this reapplies
-                                         // the pre-dialog state)
-        emit viewportRepaintRequested(); // paint the reverted state before closing
-        reject();
-    });
+    connect(buttons, &QDialogButtonBox::accepted, this, &PreferencesWindow_Qt::onDone);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
     // Live preview: repaint the viewport at ~30 Hz while this modal dialog is open
     // (a modal exec() still processes the parent's paint events).
@@ -120,23 +139,42 @@ PreferencesWindow_Qt::PreferencesWindow_Qt(QWidget* parent) : QDialog(parent) {
     outer->addLayout(split, /*stretch*/ 1);
     outer->addWidget(buttons);
 
-    // Open tall enough that the longest page needs no scrolling, but never taller than
+    // Open tall enough that the longest page needs no scrolling, but never larger than
     // the screen: each page scrolls (addPage) when the window is shorter than it.
     int tallest = 0;
     for (QScrollArea* s : pageScrolls_)
         if (s->widget()) tallest = std::max(tallest, s->widget()->sizeHint().height());
     const int chrome = 2 * jefe::qt::ui::kGapGroup + jefe::qt::ui::kGapGroup +
                        buttons->sizeHint().height() + 2;
-    int wanted = std::max(480, tallest + chrome);
-    if (const QScreen* scr = screen())
-        wanted = std::min(wanted, scr->availableGeometry().height() * 9 / 10);
-    setMinimumHeight(std::min(360, wanted));
-    resize(680, wanted);
+    // The parent's screen (this dialog has no window yet), else the primary one.
+    QScreen* scr = parent ? parent->screen() : screen();
+    if (!scr) scr = QGuiApplication::primaryScreen();
+    const QSize size = initialSize(scr ? scr->availableGeometry().size() : QSize(), tallest + chrome);
+    setMinimumHeight(std::min(360, size.height()));
+    resize(size);
 }
 
 // Out-of-line so the unique_ptr<gfcSettings> destructor sees the complete
 // type from gfcStructures.h (the header only forward-declares it).
 PreferencesWindow_Qt::~PreferencesWindow_Qt() = default;
+
+bool PreferencesWindow_Qt::showSection(const QString& pageObjectName) {
+    // By the page's objectName, not the sidebar text (which is translated).
+    // Each page sits in a scroll area, so match the page inside it too.
+    for (int i = 0; i < pages_->count(); ++i) {
+        QWidget* w = pages_->widget(i);
+        const auto* scroll = qobject_cast<QScrollArea*>(w);
+        if (w->objectName() == pageObjectName || (scroll && scroll->widget() && scroll->widget()->objectName() == pageObjectName))
+            return showSection(i);
+    }
+    return false;
+}
+
+bool PreferencesWindow_Qt::showSection(int index) {
+    if (index < 0 || index >= sidebar_->count()) return false;
+    sidebar_->setCurrentRow(index);
+    return true;
+}
 
 void PreferencesWindow_Qt::addPage(const QString& title, QWidget* page) {
     sidebar_->addItem(title);
@@ -362,25 +400,31 @@ void PreferencesWindow_Qt::buildGeneralPage() {
     // ---- Playback & Engine (folded into General) -----------------------------
     // renderingEngine, vsync, numOfPartitions and forcePBO are inert or gate an unfinished PBO path; not exposed (1 / 0).
 
-    auto* queue = new QSpinBox(page);
-    alignFieldWidth(queue);
-    queue->setRange(0, 32);
-    queue->setValue(sett.maximumFramesInQueue);
-    queue->setObjectName("preferences.engine.queue.spin");
-    queue->setAccessibleName("Frames to read ahead");
-    const QString queueTip =
-        "How many decoded frames each track may read ahead of playback and hold "
-        "in RAM before its loader pauses.\n\n"
-        "This keeps multiple sequences aligned by frame position: a track with "
-        "small, fast-loading frames can't race ahead and fill memory while a "
-        "track with large frames lags; it fills its queue and waits. Lower "
-        "values use less RAM; higher values buffer further ahead for smoother "
-        "playback of slow sources.";
-    queue->setToolTip(queueTip);
-    connect(queue, QOverload<int>::of(&QSpinBox::valueChanged),
-            page, [](int v) { sett.maximumFramesInQueue = v; });
-    auto* queueLabel = new QLabel("Frames to read ahead", page);
-    queueLabel->setToolTip(queueTip);
+    auto* memLimit = new QSpinBox(page);
+    alignFieldWidth(memLimit);
+    memLimit->setRange(50, 100);
+    memLimit->setSuffix(" %");
+    memLimit->setValue(sett.memoryLimitPercent);
+    memLimit->setObjectName("preferences.engine.memorylimit.spin");
+    memLimit->setAccessibleName("Memory limit (% of RAM)");
+    const QString memTip = "Frames load while the whole machine's memory use stays under this share of RAM; above it, a frame is unloaded for each one that loads.";
+    memLimit->setToolTip(memTip);
+    connect(memLimit, QOverload<int>::of(&QSpinBox::valueChanged),
+            page, [](int v) { sett.memoryLimitPercent = v; });
+    auto* memLimitLabel = new QLabel("Memory limit (% of RAM)", page);
+    memLimitLabel->setToolTip(memTip);
+
+    auto* lagCombo = new QComboBox(page);
+    alignFieldWidth(lagCombo);
+    lagCombo->setObjectName("preferences.engine.lagpolicy.combo");
+    lagCombo->setAccessibleName("When loading can't keep up");
+    lagCombo->addItem("Automatic", 0);
+    lagCombo->setItemData(0, "Keep time when a track has sound, show every frame when none has.", Qt::ToolTipRole);
+    lagCombo->addItem("Keep time (skip frames)", 1);
+    lagCombo->addItem("Show every frame (slow down)", 2);
+    lagCombo->setCurrentIndex(std::clamp(sett.lagPolicy, 0, 2));
+    connect(lagCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            page, [lagCombo](int i) { sett.lagPolicy = lagCombo->itemData(i).toInt(); });
 
     auto* oiioThreads = new QSpinBox(page);
     alignFieldWidth(oiioThreads);
@@ -402,6 +446,24 @@ void PreferencesWindow_Qt::buildGeneralPage() {
             page, [](int v) { sett.oiioThreads = v; });
     auto* oiioThreadsLabel = new QLabel("OIIO decode threads", page);
     oiioThreadsLabel->setToolTip(oiioTip);
+
+    auto* hwCombo = new QComboBox(page);
+    alignFieldWidth(hwCombo);
+    hwCombo->setObjectName("preferences.engine.hardwaredecoding.combo");
+    hwCombo->setAccessibleName("Hardware decoding");
+    hwCombo->addItem("Auto", true);
+    hwCombo->addItem("Off", false);
+    hwCombo->setCurrentIndex(sett.hardwareDecoding ? 0 : 1);
+    const QString hwTip =
+        "Movies: Auto decodes on the graphics hardware when it can decode the file (VideoToolbox on macOS, "
+        "D3D11VA on Windows, VAAPI or NVDEC on Linux) and in software otherwise, or if the hardware fails. "
+        "Files with alpha always decode in software. Off always decodes in software.\n\n"
+        "Applies to movies loaded after Done.";
+    hwCombo->setToolTip(hwTip);
+    connect(hwCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            page, [hwCombo](int i) { sett.hardwareDecoding = hwCombo->itemData(i).toBool(); });
+    auto* hwLabel = new QLabel("Hardware decoding", page);
+    hwLabel->setToolTip(hwTip);
 
     // Default decode filter — shared by all tracks via the OIIO loader's
     // Filter2D resize path. In-memory only; persisted centrally on Done.
@@ -461,8 +523,10 @@ void PreferencesWindow_Qt::buildGeneralPage() {
     form->addRow(recovery);
 
     form->addRow(sectionHeader("Playback & Engine", page));
-    form->addRow(queueLabel, queue);
+    form->addRow(memLimitLabel, memLimit);
+    form->addRow("When loading can't keep up", lagCombo);
     form->addRow(oiioThreadsLabel, oiioThreads);
+    form->addRow(hwLabel, hwCombo);
     form->addRow("Default decode filter", filterCombo);
     form->addRow("Default bit depth", depthCombo);
 

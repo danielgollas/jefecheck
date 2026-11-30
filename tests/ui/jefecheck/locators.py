@@ -63,15 +63,17 @@ MENU_VIEW_RESETPLATE = "menu.view.resetplate"          # Ctrl+R
 MENU_VIEW_RESETCC = "menu.view.resetcc"                # Shift+R
 # The Window menu is the single home for every panel toggle (each with an F-key), plus
 # Remote, Render and Hide Controls; on macOS also Minimize / Zoom / Bring All to Front.
+# Each keyed item is the shortcut registry's QAction (shortcut.<id>, src/qt/Shortcuts_qt.h)
+# renamed to its menu.window.* objectName; the key comes from the registry.
 MENU_WINDOW = "menu.window"
-MENU_WINDOW_PLATEMANAGER = "menu.window.platemanager"  # F2 (dock toggleViewAction)
-MENU_WINDOW_FXPARAMS = "menu.window.fxparams"          # F3 (dock toggleViewAction)
-MENU_WINDOW_LUT = "menu.window.lut"                    # F4 (dock toggleViewAction)
+MENU_WINDOW_PLATEMANAGER = "menu.window.platemanager"  # F2 (registry action)
+MENU_WINDOW_FXPARAMS = "menu.window.fxparams"          # F3 (registry action)
+MENU_WINDOW_LUT = "menu.window.lut"                    # F4 (registry action)
 MENU_WINDOW_REMOTE = "menu.window.remote"              # F5
 MENU_WINDOW_RENDER = "menu.window.render"              # F6
-MENU_WINDOW_NOTES = "menu.window.notes"                # F7 (dock toggleViewAction)
-MENU_WINDOW_TIMELINE = "menu.window.timeline"          # F8 (dock toggleViewAction)
-MENU_WINDOW_PLAYLIST = "menu.window.playlist"          # F9 (dock toggleViewAction)
+MENU_WINDOW_NOTES = "menu.window.notes"                # F7 (registry action)
+MENU_WINDOW_TIMELINE = "menu.window.timeline"          # F8 (registry action)
+MENU_WINDOW_PLAYLIST = "menu.window.playlist"          # F9 (registry action)
 MENU_WINDOW_HIDECONTROLS = "menu.window.hidecontrols"  # Ctrl+Alt+F
 MENU_WINDOW_MINIMIZE = "menu.window.minimize"          # Cmd+M, macOS only
 MENU_WINDOW_ZOOM = "menu.window.zoom"                  # macOS only
@@ -262,7 +264,9 @@ PREFS_GENERAL_FEEDBACK_FADE = "preferences.general.feedbackfade.spin"
 
 # Preferences → Playback & Engine widgets, `preferences.engine.*.combo` leaf convention;
 # only the queue control remains.
-PREFS_ENGINE_QUEUE = "preferences.engine.queue.spin"
+PREFS_ENGINE_HARDWARE_DECODING = "preferences.engine.hardwaredecoding.combo"
+PREFS_ENGINE_MEMORY_LIMIT = "preferences.engine.memorylimit.spin"
+PREFS_ENGINE_LAG_POLICY = "preferences.engine.lagpolicy.combo"
 PREFS_ENGINE_OIIO_THREADS = "preferences.engine.oiiothreads.spin"
 PREFS_DEFAULT_DECODE_FILTER = "preferences.engine.decodefilter.combo"
 PREFS_DEFAULT_BIT_DEPTH = "preferences.engine.bitdepth.combo"
@@ -305,6 +309,30 @@ PREFS_TEXT_SHADOW_OFFSET_Y = "preferences.text.shadowoffy.spin"
 PREFS_TEXT_SHADOW_BLUR = "preferences.text.shadowblur.spin"
 PREFS_TEXT_SHADOW_COLOR = "preferences.text.shadowcolor.button"
 
+# Preferences → Shortcuts page (ShortcutsPage_qt.cpp). Edits go to the registry at once;
+# Done saves, Cancel reverts. Import…/Export… skip the file dialog when the app runs with
+# JEFECHECK_SHORTCUTS_FILE set (UI tests).
+PREFS_SHORTCUTS_PAGE = "prefs.shortcuts.page"
+PREFS_SHORTCUTS_PRESET = "prefs.shortcuts.preset"
+PREFS_SHORTCUTS_CUSTOM = "prefs.shortcuts.custom"
+PREFS_SHORTCUTS_IMPORT = "prefs.shortcuts.import"
+PREFS_SHORTCUTS_EXPORT = "prefs.shortcuts.export"
+PREFS_SHORTCUTS_RESET = "prefs.shortcuts.reset"
+PREFS_SHORTCUTS_PRESET_BAR = "prefs.shortcuts.presetbar"
+PREFS_SHORTCUTS_PRESET_BAR_TEXT = "prefs.shortcuts.presetbar.text"
+PREFS_SHORTCUTS_PRESET_SWITCH = "prefs.shortcuts.preset.switch"
+PREFS_SHORTCUTS_PRESET_KEEP = "prefs.shortcuts.preset.keep"
+PREFS_SHORTCUTS_KEYMAP_SLOT = "prefs.shortcuts.keymapslot"
+PREFS_SHORTCUTS_KEYMAP = "prefs.shortcuts.keymap"
+PREFS_SHORTCUTS_KEYINFO_LIST = "prefs.shortcuts.keyinfo.list"
+PREFS_SHORTCUTS_SEARCH = "prefs.shortcuts.search"
+PREFS_SHORTCUTS_LIST = "prefs.shortcuts.list"
+PREFS_SHORTCUTS_CAPTURE = "prefs.shortcuts.capture"
+PREFS_SHORTCUTS_CONFLICT = "prefs.shortcuts.conflict"
+PREFS_SHORTCUTS_CONFLICT_TEXT = "prefs.shortcuts.conflict.text"
+PREFS_SHORTCUTS_CONFLICT_REPLACE = "prefs.shortcuts.conflict.replace"
+PREFS_SHORTCUTS_CONFLICT_CANCEL = "prefs.shortcuts.conflict.cancel"
+PREFS_SHORTCUTS_NOTICE = "prefs.shortcuts.notice"
 
 # Per-plate leaf roles (combine with plate(i, ...)). In the wide-short (top/bottom dock)
 # card the Transform button opens the popup holding the zoom/pan/rotation spins, and the

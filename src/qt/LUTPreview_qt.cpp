@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include "LUTPreview_qt.h"
 #include "FlowLayout_qt.h"
 #include "UiMetrics_qt.h"
@@ -429,6 +430,18 @@ void LutCloudWidget::wheelEvent(QWheelEvent* e) {
 void LutCloudWidget::keyPressEvent(QKeyEvent* e) {
     if (e->key() == Qt::Key_F) { focusCube(); return; }
     QOpenGLWidget::keyPressEvent(e);
+}
+
+bool LutCloudWidget::event(QEvent* e) {
+    // While the cube has focus, bare F frames the cube instead of firing the Global Fit shortcut.
+    if (e->type() == QEvent::ShortcutOverride) {
+        auto* k = static_cast<QKeyEvent*>(e);
+        if (k->key() == Qt::Key_F && (k->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier) {
+            e->accept();
+            return true;
+        }
+    }
+    return QOpenGLWidget::event(e);
 }
 
 namespace {
