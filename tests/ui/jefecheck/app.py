@@ -86,6 +86,9 @@ class JefeCheckApp:
         opts = Mac2Options()
         opts.bundle_id = locators.BUNDLE_ID
         opts.app = str(binary)
+        # Launch this exact bundle. By bundle ID alone, macOS picks any registered copy with
+        # the same ID (often an old build), so tests silently drive the wrong app.
+        opts.set_capability("appium:appPath", str(binary))
         opts.arguments = args
         opts.environment = {"JEFECHECK_CONFIG_DIR": str(config_dir), **(env or {})}
         # mac2 spends most of its time on the initial bundle path resolve

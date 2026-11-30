@@ -2,6 +2,7 @@
 // Qt implementation of IGLViewport: a pure listener relay. paintGL,
 // initializeGL and resizeGL are forwarded to the registered IGLViewportListener.
 #include "GlViewport_qt.h"
+#include "AccessibleImage_qt.h"
 #include "SequenceLoadBridge_qt.h"
 #include "Shortcuts_qt.h"
 
@@ -28,6 +29,7 @@ GlViewport_Qt::GlViewport_Qt(QWidget* parent)
     setMouseTracking(true);
     setAcceptDrops(true);
     setObjectName("viewport");
+    jefe::qt::exposeAsImage(this);  // otherwise macOS leaves it out of the accessibility tree
     setAccessibleName("Viewport");
     setAccessibleDescription("OpenGL plate viewport");
     // Full repaint each frame, so skip the FBO->window copy of the previous frame.
