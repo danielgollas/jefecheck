@@ -4,7 +4,6 @@
 
 #include <QCheckBox>
 #include <QEvent>
-#include <QFont>
 #include <QFrame>
 #include <QLabel>
 #include <QGuiApplication>
@@ -16,6 +15,8 @@
 #include <QPen>
 #include <QPixmap>
 #include <QPointF>
+#include <QRegularExpression>
+#include <QRegularExpressionValidator>
 #include <QRect>
 #include <QScreen>
 #include <QSignalBlocker>
@@ -33,62 +34,55 @@ AspectCropCombo_Qt::AspectCropCombo_Qt(QWidget* parent)
     // beside it. Clicking it opens the popup (see onClicked / openPopup).
     setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     setMinimumWidth(60);
-    // Keep the combo-like body (darker fill than the theme's transparent tool buttons);
-    // the selector keeps it off the popup's children. Content box kControlH - 2 plus a
-    // 1 px border each side = the theme's control height.
-    setStyleSheet(QString(
-        "QToolButton {"
-        " background-color: #2a2a2a;"
-        " border: 1px solid #3a3a3a;"
-        " border-radius: 3px;"
-        " color: #e0e0e0;"
-        " text-align: left;"
-        " padding: 0 4px;"
-        " min-height: %1px;"
-        " max-height: %1px;"
-        " }"
-        "QToolButton:hover { border-color: #d4771e; }").arg(jefe::qt::ui::kControlH - 2));
+    // The combo-like body (the combo fill and border, not the theme's transparent tool
+    // buttons) is the AspectCropCombo_Qt rule in jefecheck_dark.qss; the theme's
+    // QToolButton rule supplies the 24 px height.
 
     // Build the custom popup frame. Qt::Popup gives us click-outside
-    // dismissal and grabs input while shown.
+    // dismissal and grabs input while shown. It keeps the theme's 13 px text, like
+    // every other popup on the plate card.
     popupFrame_ = new QFrame(this, Qt::Popup);
     popupFrame_->setFrameShape(QFrame::StyledPanel);
-    // The popup is its own window, laid out apart from the docks' density rules;
-    // a 10pt QFont keeps its rows compact (default is ~13pt on macOS).
-    {
-        QFont compact = popupFrame_->font();
-        compact.setPointSize(10);
-        popupFrame_->setFont(compact);
-    }
     // Watch Hide events so the reopen guard is stamped for every dismissal path,
     // including the Qt::Popup outside-click.
     popupFrame_->installEventFilter(this);
 
+    namespace ui = jefe::qt::ui;
     auto* lay = new QVBoxLayout(popupFrame_);
     lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(0);
 
-    // Section header so the popup reads as the Aspect control.
+    // Caption, Letterbox and the custom-ratio field share one padded block on the
+    // 4/8 grid; the ratio list below runs full width so its row highlight does too.
+    auto* top = new QVBoxLayout();
+    top->setContentsMargins(ui::kGap, ui::kGapTight, ui::kGap, ui::kGap);
+    top->setSpacing(ui::kGapTight);
+    lay->addLayout(top);
+
+    // Caption so the popup reads as the Aspect control (the plate card's grey caption).
     auto* header = new QLabel(QStringLiteral("Aspect"), popupFrame_);
-    header->setContentsMargins(6, 3, 6, 1);
-    header->setStyleSheet("color: #888; font-weight: bold;");
-    lay->addWidget(header);
+    header->setProperty("plateCaption", true);
+    top->addWidget(header);
 
     cropCheck_ = new QCheckBox(QStringLiteral("Letterbox"), popupFrame_);
-    cropCheck_->setContentsMargins(12, 3, 6, 3);  // breathing room left of the box
     // crop_ is the source of truth; sync the freshly-created checkbox to it
     // (false) so they start unambiguously consistent.
     {
         const QSignalBlocker block(cropCheck_);
         cropCheck_->setChecked(crop_);
     }
-    lay->addWidget(cropCheck_);
+    top->addWidget(cropCheck_);
 
-    // Custom-ratio entry under Crop; Enter commits the trimmed text as the aspect.
+    // Custom-ratio entry under Letterbox; Enter commits the trimmed text as the aspect.
+    // The validator only lets through what aspectFromString reads (W:H or a bare W),
+    // so a typo can't silently fall back to the source ratio.
     customEdit_ = new QLineEdit(popupFrame_);
-    customEdit_->setPlaceholderText(QStringLiteral("Custom ratio…"));
-    customEdit_->setContentsMargins(0, 2, 0, 2);  // full width, like the list rows
-    lay->addWidget(customEdit_);
+    customEdit_->setPlaceholderText(QStringLiteral("Custom, e.g. 1.90:1"));
+    customEdit_->setToolTip(QStringLiteral("Type a ratio as width:height or one number, then press Enter"));
+    customEdit_->setAccessibleName(QStringLiteral("Custom aspect ratio"));
+    customEdit_->setValidator(new QRegularExpressionValidator(
+        QRegularExpression(QStringLiteral(R"(\d{1,4}(\.\d{1,3})?(:\d{1,4}(\.\d{1,3})?)?)")), customEdit_));
+    top->addWidget(customEdit_);
 
     auto* divider = new QFrame(popupFrame_);
     divider->setFrameShape(QFrame::HLine);
@@ -182,7 +176,7 @@ void AspectCropCombo_Qt::refreshOriginalRow() {
         QListWidgetItem* it = ratioList_->item(i);
         if (it->data(Qt::UserRole).toString() == QLatin1String("original")) {
             it->setText(nativeAspect_.isEmpty()
-                            ? QStringLiteral("source")
+                            ? QStringLiteral("Source")
                             : nativeAspect_ + QStringLiteral(" (native)"));
             return;
         }
@@ -306,7 +300,7 @@ void AspectCropCombo_Qt::updateFace() {
     // computed native ratio when known. The stored aspect_ stays "original".
     QString face = aspect_;
     if (aspect_ == QLatin1String("original")) {
-        face = nativeAspect_.isEmpty() ? QStringLiteral("source") : nativeAspect_;
+        face = nativeAspect_.isEmpty() ? QStringLiteral("Source") : nativeAspect_;
     }
     setText(face);
     // No crop indicator on the closed face (an icon widens the fixed-width

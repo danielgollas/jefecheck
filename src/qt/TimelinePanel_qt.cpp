@@ -12,7 +12,9 @@
 #include <QDropEvent>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QFontMetrics>
 #include <QImage>
+#include <QKeySequence>
 #include <QInputDialog>
 #include <QLabel>
 #include <QMenu>
@@ -33,7 +35,16 @@
 #include <QIcon>
 
 namespace {
-constexpr int kScrubberPad = 4;  // horizontal padding inside the lane area
+// Horizontal padding inside the lane area: the transport row's side margin, so frame
+// 1 of the view, the lane labels and the first transport button share one left edge.
+constexpr int kScrubberPad = 8;
+// Lane labels sit this far inside the start of their bar (or the lane, when empty).
+constexpr int kLabelInset = 4;
+
+// Baseline that centres one line of text vertically in [top, top + h).
+int centredBaseline(const QFontMetrics& fm, int top, int h) {
+    return top + (h + fm.ascent() - fm.descent()) / 2;
+}
 
 // Shared pixel<->frame mapping for the scrubber and the track rows so their
 // frames line up. The playable strip [from, to] sits inside `kScrubberPad`.
@@ -76,12 +87,6 @@ void TimelineScrubber_Qt::setRange(int from, int to) {
     update();
 }
 
-void TimelineScrubber_Qt::setInOut(int in, int out) {
-    in_ = in;
-    out_ = out;
-    update();
-}
-
 void TimelineScrubber_Qt::setCurrentFrame(int frame) {
     if (frame == current_) return;
     current_ = frame;
@@ -101,25 +106,49 @@ void TimelineScrubber_Qt::paintEvent(QPaintEvent*) {
     const QRect r = rect();
     p.fillRect(r, QColor(28, 28, 28));
 
-    // Out-of-range area on the sides is just the dark fill. The
-    // playable strip [from..to] sits inside kScrubberPad on each side.
-    const int strip_y = r.height() / 2 - 4;
-    const int strip_h = 8;
-    const int x_from = xFromFrame(from_);
-    const int x_to   = xFromFrame(to_);
-    p.fillRect(QRect(x_from, strip_y, x_to - x_from, strip_h),
-               QColor(48, 48, 48));
-
-    // In/out highlight, slightly lighter; skipped if in/out collapse or invert.
-    if (out_ > in_) {
-        const int x_in  = xFromFrame(in_);
-        const int x_out = xFromFrame(out_);
-        p.fillRect(QRect(x_in, strip_y, x_out - x_in, strip_h),
-                   QColor(70, 70, 70));
+    // Frame ruler across the view ([from, to] is the in/out range). Labels sit at
+    // multiples of the smallest "nice" step that keeps them a label-width apart; minor
+    // ticks split each step where it divides evenly.
+    const QFontMetrics fm = fontMetrics();
+    const int span = to_ - from_;
+    const int usable = std::max(width() - 2 * kScrubberPad, 1);
+    const int labelGap = fm.horizontalAdvance(QString::number(to_)) + 16;
+    static constexpr int kSteps[] = {1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000,
+                                     2500, 5000, 10000, 25000, 50000, 100000, 250000, 1000000};
+    int step = kSteps[std::size(kSteps) - 1];
+    for (int st : kSteps) {
+        if (span <= 0 || double(st) * usable / span >= labelGap) { step = st; break; }
+    }
+    const int minor = step % 5 == 0 ? step / 5 : (step % 2 == 0 ? step / 2 : 0);
+    const int bottom = r.height();
+    if (minor > 0 && span > 0) {
+        p.setPen(QColor(72, 72, 72));
+        for (int f = ((from_ + minor - 1) / minor) * minor; f <= to_; f += minor) {
+            const int x = xFromFrame(f);
+            p.drawLine(x, bottom - 4, x, bottom - 1);
+        }
+    }
+    const int labelBase = fm.ascent() + 2;
+    for (int f = span > 0 ? ((from_ + step - 1) / step) * step : from_; f <= to_; f += step) {
+        const int x = xFromFrame(f);
+        p.setPen(QColor(112, 112, 112));
+        p.drawLine(x, bottom - 8, x, bottom - 1);
+        const QString label = QString::number(f);
+        // Keep the last label inside the widget.
+        const int lx = std::min(x + 3, width() - fm.horizontalAdvance(label) - 2);
+        p.setPen(QColor(160, 160, 160));
+        p.drawText(lx, labelBase, label);
+        if (span <= 0) break;
     }
 
-    // Playhead — vertical orange line. Matches the dark-VFX accent.
+    // Playhead: the accent line with a small head at the top.
     const int x_cur = xFromFrame(current_);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0xd4, 0x77, 0x1e));
+    const QPointF head[3] = {QPointF(x_cur - 5, 0), QPointF(x_cur + 5, 0), QPointF(x_cur, 6)};
+    p.drawPolygon(head, 3);
+    p.setRenderHint(QPainter::Antialiasing, false);
     p.setPen(QPen(QColor(0xd4, 0x77, 0x1e), 2));
     p.drawLine(x_cur, 0, x_cur, r.height());
 }
@@ -152,9 +181,11 @@ TimelineTracks_Qt::TimelineTracks_Qt(QWidget* parent) : QWidget(parent) {
     setFocusPolicy(Qt::NoFocus);   // see TimelinePanel_Qt::setTakesKeyFocus
     setAccessibleName("Timeline tracks");
     setAcceptDrops(true);
-    setCursor(Qt::SizeHorCursor);  // hint that horizontal drag = offset
-    setToolTip("Drag to offset · Alt-click to load from frame · "
-               "Right-click for options · Drop a file to load");
+    // Horizontal drag offsets a loaded track; the cursor says so only over one
+    // (mouseMoveEvent tracks hover to switch it).
+    setMouseTracking(true);
+    setToolTip("Drag a track to offset it. Alt-click to load from that frame. "
+               "Right-click for options. Drop a file on a lane to load it");
 }
 
 int TimelineTracks_Qt::laneHeight() const {
@@ -232,11 +263,54 @@ void TimelineTracks_Qt::refresh() {
     update();
 }
 
+namespace {
+// One lane label: elided to the room left in the lane, on a dark chip so it reads over
+// thumbnails and over the light loaded fill alike.
+void drawLaneLabel(QPainter& p, const QFontMetrics& fm, int x, int baseline, int maxRight,
+                   const QString& text) {
+    const int room = maxRight - x - 2 * kLabelInset;
+    if (room < fm.horizontalAdvance(QChar('M'))) return;
+    const QString shown = fm.elidedText(text, Qt::ElideMiddle, room);
+    const QRect chip(x, baseline - fm.ascent() - 1, fm.horizontalAdvance(shown) + 2 * kLabelInset,
+                     fm.ascent() + fm.descent() + 2);
+    p.fillRect(chip, QColor(0, 0, 0, 160));
+    p.setPen(QColor(230, 230, 230));
+    p.drawText(x + kLabelInset, baseline, shown);
+}
+
+// The file name, and the offset when there is one.
+QString laneName(const jefe::qt::TrackTimelineState& s) {
+    QString t = QString::fromStdString(s.label);
+    if (s.offset != 0) t += QString("  offset %1%2").arg(s.offset > 0 ? "+" : "").arg(s.offset);
+    return t;
+}
+}  // namespace
+
+// One chip with "A  name", or, when the track has sound, the letter's chip, the speaker
+// (painted elsewhere at speakerRect, which sits right after the letter) and the name's chip.
+void TimelineTracks_Qt::paintLaneLabel(QPainter& p, const QFontMetrics& fm, int track, int x,
+                                       int baseline, int maxRight,
+                                       const jefe::qt::TrackTimelineState& s) const {
+    const QChar letter('A' + track);
+    const QRect spk = speakerRect(track, s);
+    if (!spk.isValid()) {
+        drawLaneLabel(p, fm, x, baseline, maxRight, QString("%1  %2").arg(letter).arg(laneName(s)));
+        return;
+    }
+    drawLaneLabel(p, fm, x, baseline, maxRight, QString(letter));
+    drawLaneLabel(p, fm, spk.right() + 3, baseline, maxRight, laneName(s));
+}
+
 void TimelineTracks_Qt::paintEvent(QPaintEvent*) {
     QPainter p(this);
     const QRect r = rect();
     p.fillRect(r, QColor(28, 28, 28));
     firstThumbDrawn_.fill(-1);
+    const QFontMetrics fm = fontMetrics();
+    const int maxRight = width() - kScrubberPad;
+
+    bool anyPresent = false;
+    for (const auto& s : states_) anyPresent = anyPresent || s.present;
 
     const int lh = laneHeight();
     for (int i = 0; i < 4; ++i) {
@@ -248,29 +322,26 @@ void TimelineTracks_Qt::paintEvent(QPaintEvent*) {
         const QChar letter('A' + i);
 
         if (!s.present) {
-            // Empty lane: just the track letter; load hints live in the tooltip so a
-            // long string can't force the panel wide.
-            p.setPen(QColor(90, 90, 90));
-            p.drawText(8, y + lh / 2 + 4, QString(letter));
+            // Empty lane: the track letter. With nothing loaded at all, lane A also says
+            // how to load (painted and elided, so it never forces the panel wide).
+            p.setPen(QColor(140, 140, 140));
+            const int base = centredBaseline(fm, y, lh - 2);
+            p.drawText(kScrubberPad + kLabelInset, base, QString(letter));
+            if (!anyPresent && i == 0) {
+                const int hx = kScrubberPad + kLabelInset + fm.horizontalAdvance(letter) + 12;
+                const QString hint = QString("Drop a file on a lane to load it, or press %1")
+                    .arg(QKeySequence(Qt::CTRL | Qt::Key_L).toString(QKeySequence::NativeText));
+                p.drawText(hx, base, fm.elidedText(hint, Qt::ElideRight, std::max(maxRight - hx, 0)));
+            }
             continue;
         }
 
         const int xStart = xFromFrameMapped(s.rangeStart, width(), from_, to_);
 
         if (jefe::qt::getThumbnailsEnabled()) {
-            // Filmstrip: thumbnails + thin loaded bar.
+            // Filmstrip: thumbnails + thin loaded bar, the label over the strip's top.
             paintFilmstrip(p, i, y, lh, s);
-            // Label over the strip (kept for identification).
-            p.setPen(QColor(230, 230, 230));
-            const QRect spk = speakerRect(i, s);
-            if (spk.isValid()) {
-                p.drawText(xStart + 4, y + 12, QString(letter));
-                p.drawText(spk.right() + 5, y + 12, QString::fromStdString(s.label));
-            } else {
-                p.drawText(xStart + 4, y + 12,
-                           QString("%1  %2").arg(letter)
-                               .arg(QString::fromStdString(s.label)));
-            }
+            paintLaneLabel(p, fm, i, xStart, y + 2 + fm.ascent() + 1, maxRight, s);
         } else {
             // Sequence bar across [rangeStart, rangeEnd] in dark gray.
             const int xEnd   = xFromFrameMapped(s.rangeEnd,   width(), from_, to_);
@@ -286,16 +357,8 @@ void TimelineTracks_Qt::paintEvent(QPaintEvent*) {
                 p.fillRect(QRect(xL0, barTop, std::max(xL1 - xL0, 1), barH), QColor(150, 185, 150));
             }
 
-            // Label (track letter + filename) over the bar.
-            p.setPen(QColor(230, 230, 230));
-            const QRect spk = speakerRect(i, s);
-            if (spk.isValid()) {
-                p.drawText(xStart + 4, y + lh / 2 + 4, QString(letter));
-                p.drawText(spk.right() + 5, y + lh / 2 + 4, QString::fromStdString(s.label));
-            } else {
-                p.drawText(xStart + 4, y + lh / 2 + 4,
-                           QString("%1  %2").arg(letter).arg(QString::fromStdString(s.label)));
-            }
+            // Label (track letter + file name, and the offset when there is one).
+            paintLaneLabel(p, fm, i, xStart, centredBaseline(fm, barTop, barH), maxRight, s);
             if (s.hasAudio && lh >= 24)
                 paintWaveform(p, i, QRect(xStart, y + lh - 2 - 8 - 3, std::max(xEnd - xStart, 1), 8), s);
         }
@@ -478,7 +541,13 @@ void TimelineTracks_Qt::mousePressEvent(QMouseEvent* e) {
 }
 
 void TimelineTracks_Qt::mouseMoveEvent(QMouseEvent* e) {
-    if (dragTrack_ < 0 || !(e->buttons() & Qt::LeftButton)) return;
+    if (dragTrack_ < 0 || !(e->buttons() & Qt::LeftButton)) {
+        // Hover: the offset cursor only over a loaded track.
+        const bool loaded = states_[trackAtY((int)e->position().y())].present;
+        const Qt::CursorShape want = loaded ? Qt::SizeHorCursor : Qt::ArrowCursor;
+        if (cursor().shape() != want) setCursor(want);
+        return;
+    }
     const int x = (int)e->position().x();
     dragAccumPx_ += (x - dragPrevX_);
     dragPrevX_ = x;
@@ -579,7 +648,10 @@ TimelinePanel_Qt::TimelinePanel_Qt(QWidget* parent) : QWidget(parent) {
     // The host keeps its minimum height at the wrapped height, so a short dock keeps every line.
     auto* transportHost = new QWidget(this);
     transportHost->setObjectName("transport.host");
-    auto* transport = new FlowLayout_Qt(transportHost, 4, ui::kGap, ui::kGapTight);
+    // Groups kGapGroup apart (a label and its field are kGapTight, pairs kGap), side
+    // margins kGap to share the lanes' left edge.
+    auto* transport = new FlowLayout_Qt(transportHost, 0, ui::kGapGroup, ui::kGapTight);
+    transport->setContentsMargins(ui::kGap, ui::kGapTight, ui::kGap, ui::kGapTight);
     ui::keepMinHeightForWidth(transportHost);
 
     auto makeButton = [this](const QIcon& icon, const QString& tip,
@@ -596,7 +668,7 @@ TimelinePanel_Qt::TimelinePanel_Qt(QWidget* parent) : QWidget(parent) {
 
     auto makeSmallLabel = [this](const QString& text) {
         auto* l = new QLabel(text, this);
-        l->setStyleSheet("color: #888;");
+        l->setProperty("timelineCaption", true);  // muted caption colour (theme)
         return l;
     };
 
@@ -653,6 +725,7 @@ TimelinePanel_Qt::TimelinePanel_Qt(QWidget* parent) : QWidget(parent) {
     loopMode_->addItems({"Once", "Loop", "Bounce"});   // sized by sizeHint to the widest item
     loopMode_->setObjectName("transport.loop.combo");
     loopMode_->setAccessibleName("Loop mode");
+    loopMode_->setToolTip("At the out point: stop (Once), wrap to the in point (Loop) or reverse (Bounce)");
     transport->addWidget(loopMode_);
 
     frameSpin_ = makeSpin(1, 99999,
@@ -661,7 +734,10 @@ TimelinePanel_Qt::TimelinePanel_Qt(QWidget* parent) : QWidget(parent) {
                        "transport.in.spin", "In point");
     outSpin_ = makeSpin(1, 99999,
                         "transport.out.spin", "Out point");
-    transport->addWidget(makeGroup({makePair("F", frameSpin_), makePair("In", inSpin_),
+    frameSpin_->setToolTip("Current frame");
+    inSpin_->setToolTip("In point: the first frame played, and the left edge of the timeline");
+    outSpin_->setToolTip("Out point: the last frame played, and the right edge of the timeline");
+    transport->addWidget(makeGroup({makePair("Frame", frameSpin_), makePair("In", inSpin_),
                                     makePair("Out", outSpin_)}, ui::kGap));
 
     fpsSpin_ = new QDoubleSpinBox(this);
@@ -672,6 +748,7 @@ TimelinePanel_Qt::TimelinePanel_Qt(QWidget* parent) : QWidget(parent) {
     fpsSpin_->setButtonSymbols(QAbstractSpinBox::NoButtons);
     fpsSpin_->setObjectName("transport.fps.spin");
     fpsSpin_->setAccessibleName("Target FPS");
+    fpsSpin_->setToolTip("Playback rate, in frames per second");
 
     thumbsBtn_ = new QPushButton(this);   // filmstrip icon
     thumbsBtn_->setIcon(jefe::qticons::filmstrip());
@@ -681,7 +758,9 @@ TimelinePanel_Qt::TimelinePanel_Qt(QWidget* parent) : QWidget(parent) {
     thumbsBtn_->setObjectName("transport.thumbnails.toggle");
     thumbsBtn_->setAccessibleName("Show frame thumbnails");
     ui::makeIconButton(thumbsBtn_);
-    transport->addWidget(makeGroup({makePair("FPS", fpsSpin_), thumbsBtn_}, ui::kGap));
+    // The rate, then the thumbnails view toggle on its own: it is a view option, not part of the rate.
+    transport->addWidget(makePair("FPS", fpsSpin_));
+    transport->addWidget(thumbsBtn_);
     connect(thumbsBtn_, &QPushButton::toggled, this, [this](bool on) {
         jefe::qt::setThumbnailsEnabled(on);
         if (tracks_) tracks_->refresh();

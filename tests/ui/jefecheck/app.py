@@ -96,7 +96,10 @@ class JefeCheckApp:
         opts.set_capability("appium:newCommandTimeout", 120)
         # WebDriverAgentMac needs to build with xcodebuild on first run.
         # Cold path is 60-90s; warm is sub-second.
-        opts.set_capability("appium:webDriverAgentMacUrl", None)
+        # JEFECHECK_WDA_URL attaches to an already-running WebDriverAgentMac (e.g.
+        # http://127.0.0.1:10100) instead of letting the driver build one; see README.
+        opts.set_capability("appium:webDriverAgentMacUrl",
+                            os.environ.get("JEFECHECK_WDA_URL") or None)
         opts.set_capability("appium:wdaLaunchTimeout", 240000)
         opts.set_capability("appium:wdaConnectionTimeout", 240000)
 

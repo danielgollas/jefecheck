@@ -45,8 +45,12 @@ private:
     void applySelected();
     void updatePreview();
     int  selectedGuiIndex() const;   // gui LUT index of the selected row (0 = none)
+    void fitNameColumn();            // Name takes the width the numeric columns leave
+    static constexpr int kNameMinW = 80;      // the density test asserts this floor
+    static constexpr int kBesideMinW = 640;   // narrower than this the preview stays under the list
 
     QTreeWidget* table_ = nullptr;
+    QPushButton* applyBtn_ = nullptr;
     QLabel* status_ = nullptr;
     QScrollArea* scroll_    = nullptr;   // the dock scrolls vertically when shorter than its content
     QSplitter*   splitter_  = nullptr;

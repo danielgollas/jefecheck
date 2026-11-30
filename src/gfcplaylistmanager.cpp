@@ -285,6 +285,17 @@ void gfcPlaylistManager::movePlaylistItem(int index, int direction)
 	
 }
 
+void gfcPlaylistManager::moveItemTo(int from, int to)
+{
+	const int n = (int)entries.size();
+	if (from < 0 || from >= n || to < 0 || to >= n || from == to) return;
+	gfcPlaylistItem moved = entries[from];
+	entries.erase(entries.begin() + from);
+	entries.insert(entries.begin() + to, moved);
+	refreshSelectedItem();
+	networkManager.sendPlaylist(this->getPlaylistAsString());
+}
+
 void gfcPlaylistManager::clearPlaylist(int notifyNetwork)
 {
 	entries.clear();

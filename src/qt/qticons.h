@@ -61,6 +61,7 @@ QIcon arrowTool();           // diagonal arrow (arrow drawing tool)
 QIcon boxTool();             // rectangle with corner handles (box drawing tool)
 QIcon textTool();            // serif T (text tool)
 QIcon copy();                // two overlapping sheets (copy to clipboard)
+QIcon resetDot(bool modified);// reset-to-default marker: grey ring at default, accent dot when modified
 
 } // namespace qticons
 } // namespace jefe

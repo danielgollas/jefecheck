@@ -8,7 +8,7 @@
  *   muted text    #a0a0a0
  *   accent        #d4771e  (orange — active selections / focus rings)
  *   accent dim    #b86819  (hover)
- *   error         #d44b4b
+ *   error         #e0836c  (5.9:1 on #202020)
  *   warn          #d4a01e
  */
 
@@ -122,14 +122,18 @@ QSpinBox::down-button, QDoubleSpinBox::down-button {
 }
 QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
 QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover { background: #2a2620; }
+/* Arrows are small PNG chevrons from theme.qrc (a border-triangle arrow is not
+   supported by Qt and draws as a grey bar); @2x files serve Retina and 1.5x. */
 QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
-    width: 0; height: 0; border-left: 3px solid transparent;
-    border-right: 3px solid transparent; border-bottom: 4px solid #9a9a9a;
+    image: url(:/theme/spin-up.png); width: 8px; height: 5px;
 }
 QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
-    width: 0; height: 0; border-left: 3px solid transparent;
-    border-right: 3px solid transparent; border-top: 4px solid #9a9a9a;
+    image: url(:/theme/spin-down.png); width: 8px; height: 5px;
 }
+QSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:disabled,
+QSpinBox::up-arrow:off, QDoubleSpinBox::up-arrow:off { image: url(:/theme/spin-up-disabled.png); }
+QSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:disabled,
+QSpinBox::down-arrow:off, QDoubleSpinBox::down-arrow:off { image: url(:/theme/spin-down-disabled.png); }
 
 QComboBox {
     background-color: #242424;
@@ -148,12 +152,10 @@ QComboBox::drop-down {
     width: 18px;
     border: none;
 }
-QComboBox::down-arrow { image: none; width: 0; height: 0;
-    border-left: 4px solid transparent;
-    border-right: 4px solid transparent;
-    border-top: 5px solid #9a9a9a;
+QComboBox::down-arrow { image: url(:/theme/chevron-down.png); width: 10px; height: 6px;
     margin-right: 6px;
 }
+QComboBox::down-arrow:disabled { image: url(:/theme/chevron-down-disabled.png); }
 QComboBox QAbstractItemView {
     background-color: #1c1c1c;
     border: 1px solid #3d3d3d;
@@ -308,6 +310,37 @@ QStatusBar {
     border-top: 1px solid #3a3a3a;
 }
 
+/* ---- Shell: keyboard focus, menus, form headings, hints, progress states ----
+   Additive rules; the selectors above and below stay as they are. */
+
+/* Keyboard focus on buttons, check boxes and lists: the dim accent border the
+   text fields use (#a8631f, 3.7:1 on the dialog ground), kept apart from the
+   brighter :checked border. */
+QPushButton:focus, QToolButton:focus { border-color: #a8631f; }
+QPushButton:checked:focus, QToolButton:checked:focus { border-color: #d4771e; }
+QCheckBox::indicator:focus, QRadioButton::indicator:focus { border-color: #a8631f; }
+QListView:focus, QTreeView:focus, QTableView:focus { border-color: #a8631f; }
+
+/* Disabled menu items (an empty Recent Sessions, and so on). */
+QMenu::item:disabled { color: #6a6a6a; background: transparent; }
+
+/* A heading inside a form (Preferences, System Specs): muted and semibold, with
+   more room above than below so it starts a group. */
+QLabel[formSection="true"] { color: #9a9a9a; font-weight: 600; margin-top: 8px; }
+/* Secondary text (field notes, empty states, a dialog's status line) and the
+   two problem tones, all at least 4.5:1 on the dialog ground. */
+QLabel[tone="hint"] { color: #a0a0a0; }
+QLabel[tone="warning"] { color: #d4a13c; }
+QLabel[tone="error"] { color: #e0836c; }
+/* A field's label greys out with its disabled field. */
+QLabel:disabled { color: #6a6a6a; }
+
+/* Progress state: setProperty("state", ...) then re-polish. Running keeps the
+   orange chunk above; done is green, stopped (cancelled or failed) is amber. */
+QProgressBar[state="done"]::chunk { background: #2e9e4f; }
+QProgressBar[state="stopped"]::chunk { background: #b07a1e; }
+QProgressBar[thin="true"] { min-height: 6px; max-height: 6px; border-radius: 3px; }
+
 QSplitter::handle { background: #3a3a3a; }
 QSplitter::handle:horizontal { width: 4px; }
 QSplitter::handle:vertical { height: 4px; }
@@ -340,8 +373,45 @@ QProgressBar::chunk { background: #d4771e; border-radius: 2px; }
 
 /* Plate Manager cards: grey captions beside their fields, the orange active-plate
    border, and the offscreen look for a plate the viewport layout doesn't show. */
-PlateCard_Qt QLabel[plateCaption="true"] { color: #888; }
+PlateCard_Qt QLabel[plateCaption="true"] { color: #a0a0a0; }
 PlateCard_Qt[active="true"] { border: 1px solid #d4771e; }
-PlateCard_Qt[offscreen="true"] QLabel { color: #6a6a6a; }
+PlateCard_Qt[offscreen="true"] QLabel { color: #888888; }
 PlateCard_Qt[offscreen="true"] { border: 1px dashed #3a3a3a; }
 PlateCard_Qt[offscreen="true"][active="true"] { border-color: #d4771e; }
+
+/* Playlist and Notes docks: secondary text (index, track details, status lines),
+   the accent-outlined selection behind playlist cards (cards paint over the item,
+   so a solid orange fill would sit under light text), and borderless per-card
+   buttons that show their frame on hover and focus. */
+QLabel[listSecondary="true"] { color: #a0a0a0; }
+QListView[cardList="true"]::item { border: 1px solid transparent; border-radius: 4px; }
+QListView[cardList="true"]::item:hover { background: #242424; }
+QListView[cardList="true"]::item:selected { background: #2e2620; border-color: #d4771e; }
+QWidget[cardDetail="true"] { background: transparent; }
+PlaylistItemCard QToolButton[iconOnly="true"] { border-color: transparent; background: transparent; }
+PlaylistItemCard QToolButton[iconOnly="true"]:hover { border-color: #4a4a4a; background: #2d2d2d; }
+PlaylistItemCard QToolButton[iconOnly="true"]:focus { border-color: #a8631f; }
+
+/* Aspect face on the plate card: a combo-like field (the combo fill, border and
+   hover), so it reads as a value picker beside the Track/Layer/LUT combos. */
+AspectCropCombo_Qt {
+    background-color: #242424;
+    border: 1px solid #3d3d3d;
+    border-radius: 4px;
+    color: #dcdcdc;
+    padding: 0 4px;
+}
+AspectCropCombo_Qt:hover { background-color: #242424; border-color: #4a4a4a; color: #dcdcdc; }
+AspectCropCombo_Qt:focus { border-color: #a8631f; }
+
+/* Timeline transport captions (Frame / In / Out / FPS): the muted text colour. */
+TimelinePanel_Qt QLabel[timelineCaption="true"] { color: #a0a0a0; }
+
+/* Dock titles: a quiet separator instead of the macOS style's bright #bfbfbf line.
+ * The Plate Manager's custom title bar (PlateDockTitleBar_qt.cpp) paints the same line. */
+QDockWidget::title {
+    background-color: #202020;
+    border-bottom: 1px solid #3a3a3a;
+    padding: 4px 8px;
+    text-align: center;
+}

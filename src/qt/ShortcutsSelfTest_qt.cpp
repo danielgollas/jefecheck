@@ -2237,21 +2237,29 @@ void testPrefsInitialSize()
     const QSize win720 = PreferencesWindow_Qt::initialSize(QSize(1280, 680));  // 1280 x 720 less a 40 px taskbar
     const QSize small = PreferencesWindow_Qt::initialSize(QSize(800, 560));
     const QSize none = PreferencesWindow_Qt::initialSize(QSize());
-    // The dialog itself opens at the helper's size for its screen (offscreen: 800 x 600).
-    QSize opened, wanted;
+    const QSize tallBig = PreferencesWindow_Qt::initialSize(QSize(1920, 1040), 900);  // a long page
+    const QSize tallSmall = PreferencesWindow_Qt::initialSize(QSize(1280, 680), 900);
+    // The dialog itself opens at the helper's width for its screen (offscreen: 800 x 600), at
+    // least the helper's default height (taller when a page needs it) and never past the screen.
+    QSize opened, wanted, avail;
     if (QScreen* scr = QGuiApplication::primaryScreen()) {
         PreferencesWindow_Qt dlg;
         opened = dlg.size();
-        wanted = PreferencesWindow_Qt::initialSize(scr->availableGeometry().size());
+        avail = scr->availableGeometry().size();
+        wanted = PreferencesWindow_Qt::initialSize(avail);
     }
-    check("prefs-opens-clamped", opened.isValid() && opened == wanted,
+    check("prefs-opens-clamped",
+          opened.isValid() && opened.width() == wanted.width() &&
+              opened.height() >= wanted.height() && opened.height() <= std::max(avail.height() - 60, 240),
           QStringLiteral("opened=%1x%2 wanted=%3x%4").arg(opened.width()).arg(opened.height())
               .arg(wanted.width()).arg(wanted.height()));
     check("prefs-initial-size", big == QSize(940, 660) && win720 == QSize(940, 620) && small == QSize(760, 500) &&
-                                    none == QSize(940, 660),
-          QStringLiteral("1920x1040=%1x%2 1280x680=%3x%4 800x560=%5x%6")
+                                    none == QSize(940, 660) && tallBig == QSize(940, 900) &&
+                                    tallSmall == QSize(940, 620),
+          QStringLiteral("1920x1040=%1x%2 1280x680=%3x%4 800x560=%5x%6 tall=%7x%8 tall-small=%9x%10")
               .arg(big.width()).arg(big.height()).arg(win720.width()).arg(win720.height())
-              .arg(small.width()).arg(small.height()));
+              .arg(small.width()).arg(small.height()).arg(tallBig.width()).arg(tallBig.height())
+              .arg(tallSmall.width()).arg(tallSmall.height()));
 }
 
 // JEFE_SHORTCUTS_DUMP=1: print both presets' keys (for the docs and reviews).

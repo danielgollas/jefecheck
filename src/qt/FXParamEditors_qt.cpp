@@ -57,7 +57,9 @@ constexpr qreal kHandleR = 5.0;
 // Slider track cap, so a wide (bottom) dock does not stretch it across the screen.
 constexpr int kSliderMaxW = 320;
 
-const QColor kTrackColor(0x3d, 0x3d, 0x3d);
+// Unfilled track: lifted from #3d3d3d (1.3:1 on the card) so the slider's extent reads in
+// a dim room; the handle (#dcdcdc, over 9:1) is what carries the value.
+const QColor kTrackColor(0x55, 0x55, 0x55);
 const QColor kFillColor(0x9a, 0x9a, 0x9a);
 const QColor kHandleColor(0xdc, 0xdc, 0xdc);
 const QColor kAccent(jefe::qt::kFXModifiedColor);
@@ -247,8 +249,6 @@ float sliderHandlePosition(QWidget* w) {
     return s ? s->handlePos() : -1.f;
 }
 
-const QString kResetUnchanged = QString(QChar(0x25CB));  // ○
-const QString kResetModified = QString(QChar(0x25CF));   // ●
 
 }  // namespace
 
@@ -397,11 +397,26 @@ void FXScrubField_Qt::keyPressEvent(QKeyEvent* e) {
             default: break;
         }
     } else if (!dragging_) {
-        // Keyboard access to the read-only field: Enter or F2 starts typing.
+        // Keyboard access to the read-only field: Enter or F2 starts typing; Up and Down
+        // nudge by one step (Shift: a tenth of a step, as Shift slows a drag).
         switch (e->key()) {
             case Qt::Key_Return:
             case Qt::Key_Enter:
             case Qt::Key_F2: beginEdit(); return;
+            case Qt::Key_Up:
+            case Qt::Key_Down: {
+                const float stepSize = (e->modifiers() & Qt::ShiftModifier) ? step_ * 0.1f : step_;
+                const float dir = e->key() == Qt::Key_Up ? 1.f : -1.f;
+                float v = clampTo(value_ + dir * stepSize, hardMin_, hardMax_);
+                v = clampTo(fxui::quantise(v, (e->modifiers() & Qt::ShiftModifier) ? step_ * 0.1f : step_),
+                            hardMin_, hardMax_);
+                if (v != value_) {
+                    value_ = v;
+                    showValue();
+                    emitIfChanged(true);
+                }
+                return;
+            }
             default: break;
         }
     }
@@ -482,10 +497,12 @@ FXSliderRow_Qt::FXSliderRow_Qt(const FXEditorSpec& spec, QWidget* parent) : FXPa
 
     reset_ = new QToolButton(this);
     reset_->setObjectName(spec_.objectBase + ".reset");
-    reset_->setToolTip(tr("Reset to default"));
+    reset_->setToolTip(tr("Reset to default (%1)")
+                           .arg(QString::number(double(spec_.defaultValue), 'f', jefe::qt::decimalsForStep(spec_.step))));
     reset_->setAccessibleName(tr("Reset %1 to default").arg(spec_.label));
-    reset_->setText(kResetUnchanged);
     ui::makeIconButton(reset_);
+    // Drawn marker, no box: the bordered square around a tiny glyph was the loudest thing on the row.
+    reset_->setStyleSheet(jefe::qt::kFXBareToolStyle);
     connect(reset_, &QToolButton::clicked, this, [this] { edited(spec_.defaultValue); });
 
     auto* row = new QHBoxLayout(this);
@@ -510,9 +527,8 @@ void FXSliderRow_Qt::refreshView() {
     const int state = modified ? 1 : 0;
     if (state == resetState_) return;
     resetState_ = state;
-    reset_->setText(modified ? kResetModified : kResetUnchanged);
-    reset_->setStyleSheet(modified ? QString("QToolButton { padding: 0; color: %1; }").arg(jefe::qt::kFXModifiedColor)
-                                   : QString("QToolButton { padding: 0; }"));
+    reset_->setIcon(jefe::qticons::resetDot(modified));
+    reset_->setProperty("modified", modified);
 }
 
 // ---------------------------------------------------------------------------
@@ -592,16 +608,12 @@ QToolButton* makePowerToggle(QWidget* parent) {
     auto* b = new QToolButton(parent);
     b->setCheckable(true);
     b->setIcon(jefe::qticons::power());
-    b->setToolTip(QObject::tr("Effect on/off"));
+    b->setToolTip(QObject::tr("Turn this effect on or off"));
     b->setAccessibleName(QObject::tr("Effect on/off"));
     ui::makeIconButton(b);  // keeps the 24 x 24 hit target
     b->setIconSize(QSize(14, 14));
-    // No box: a bordered 24 px square read larger than the 13 px name beside it. The
-    // transparent border keeps the theme's metrics; hover still shows the target.
-    b->setStyleSheet(
-        "QToolButton, QToolButton:checked, QToolButton:pressed {"
-        " padding: 0; background: transparent; border: 1px solid transparent; }"
-        " QToolButton:hover { background: #333333; border-radius: 4px; }");
+    // No box: a bordered 24 px square read larger than the 13 px name beside it.
+    b->setStyleSheet(jefe::qt::kFXBareToolStyle);
     return b;
 }
 
@@ -695,10 +707,10 @@ int fxEditorsSelfTest() {
         FXSliderRow_Qt row(testSpec("t.slider"), nullptr);
         row.show();
         row.setValue(1.f);
-        const bool ok = row.field()->text() == "1.000" && row.resetButton()->text() == QString(QChar(0x25CB)) &&
-                        !labelIsAccent(row) && !row.isModified();
+        const bool resetModified = row.resetButton()->property("modified").toBool();
+        const bool ok = row.field()->text() == "1.000" && !resetModified && !labelIsAccent(row) && !row.isModified();
         report(ok, "slider row default",
-               QString("field '%1' reset '%2' accent %3").arg(row.field()->text(), row.resetButton()->text())
+               QString("field '%1' reset modified %2 accent %3").arg(row.field()->text()).arg(resetModified)
                    .arg(labelIsAccent(row)));
     }
 
@@ -761,7 +773,7 @@ int fxEditorsSelfTest() {
         FXSliderRow_Qt row(testSpec("t.slider"), nullptr);
         row.show();
         row.setValue(3.f);
-        const bool modifiedLook = row.resetButton()->text() == QString(QChar(0x25CF)) && labelIsAccent(row);
+        const bool modifiedLook = row.resetButton()->property("modified").toBool() && labelIsAccent(row);
         Recorder rec(&row);
         row.resetButton()->click();
         const bool dotOk = rec.values.size() == 1 && approx(rec.values[0], 1.f);

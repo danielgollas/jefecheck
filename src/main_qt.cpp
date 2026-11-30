@@ -14,6 +14,7 @@
 #include <QFont>
 #include <QImage>
 #include <QPainter>
+#include <QPalette>
 #include <QPixmap>
 #include <QTimer>
 
@@ -60,6 +61,7 @@
 #include "qt/ieventsystem_qt.h"
 #include "qt/FXParamEditors_qt.h"
 #include "qt/MainWindow_qt.h"
+#include "qt/PlaylistPanel_qt.h"
 #include "qt/SequenceLoadBridge_qt.h"
 #include "qt/AudioOutput_qt.h"
 #include "qt/ReviewSummaryPdf_qt.h"
@@ -71,6 +73,13 @@
 extern gfcSettings sett;
 
 static void applyDarkTheme(QApplication& qapp) {
+    // Rich-text links (About, the Render "Show in folder" link) take their colour from the
+    // palette, which a style sheet cannot set: use the theme's light accent, not system blue.
+    QPalette pal = qapp.palette();
+    pal.setColor(QPalette::Link, QColor(0xe8, 0xb8, 0x84));
+    pal.setColor(QPalette::LinkVisited, QColor(0xe8, 0xb8, 0x84));
+    qapp.setPalette(pal);
+
     // Look for the theme next to the binary (`./theme/jefecheck_dark.qss`), then the source tree,
     // then the copy compiled in via theme.qrc, which always exists (bundles built outside the
     // repo have neither file path).
@@ -137,7 +146,8 @@ static QString resolveVideoTestDir(int argc, char* argv[]) {
 }
 
 // Resolve --playlist-test <image>. Headless .jpl round-trip: add <image>, save to a temp
-// .jpl, clear, reload, and verify the entry count survives (no GL).
+// .jpl, clear, reload, and verify the entry count survives (no GL); then reorder and
+// Clear through an off-screen Playlist dock (PLAYLIST-REORDER lines).
 static QString resolvePlaylistTestFile(int argc, char* argv[]) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::strcmp(argv[i], "--playlist-test") == 0) {
@@ -626,7 +636,12 @@ int main(int argc, char* argv[]) {
         printf("PLAYLIST-TEST: added=%d afterClear=%d afterLoad=%d detailOk=%d file=%s\n",
                added, afterClear, afterLoad, detailOk ? 1 : 0, jpl.c_str());
         fflush(stdout);
-        const bool ok = (added == 2 && afterClear == 0 && afterLoad == 2 && detailOk);
+        // Reorder (card drag, Shift+Up/Down) and Clear through the dock's own event paths.
+        const int reorderFails = PlaylistPanel_Qt::runReorderSelfTest(playlistTestFile);
+        const bool ok = (added == 2 && afterClear == 0 && afterLoad == 2 && detailOk &&
+                         reorderFails == 0);
+        printf("PLAYLIST-TEST RESULT %s\n", ok ? "PASS" : "FAIL");
+        fflush(stdout);
         std::_Exit(ok ? 0 : 2);
     }
 

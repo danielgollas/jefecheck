@@ -41,17 +41,22 @@ gfcPlateManager::gfcPlateManager() : myGUI(nullptr) {
     // shortcut registry (jefe::shortcuts::buildHelpText -> jefe::qt::setHelpMessage).
     // Keep in sync with the Qt key bindings (MainWindow_Qt ctor bindPlateAction /
     // bindLayout; GlViewport_Qt::keyPressEvent and mouse handlers).
+    // "Mod" is the platform's command key (Qt::CTRL: Cmd on macOS, Ctrl elsewhere), filled
+    // in below so the overlay names the keys printed on the keyboard.
     helpMessage =
-        "\n\n\nJefeCheck - Quick Help\n(toggle on/off with 'h')\n-------------\n\n"
+        "\n\n\nKeyboard Shortcuts\nPress H to hide\n-------------\n\n"
+        "FILE\n"
+        "Quick Load - Mod+O    Load Sequence Manager - Mod+L\n"
+        "Open Session - Mod+Shift+O    Save Session - Mod+S\n"
+        "Preferences - Mod+P    User Manual - F1\n\n"
         "VIEWPORT LAYOUTS\n"
-        "Single - Ctrl+1\nSide by Side - Ctrl+2\n"
-        "Top and Bottom - Ctrl+3\n2x2 - Ctrl+4\n\n"
-        "WINDOW / GUI\n"
-        "Toggle Fullscreen - F11 or Cmd+Ctrl+F\n"
-        "Hide Controls (bars, menu, docks) - Ctrl+Alt+F\n"
-        "Toggle this Help - H\n"
-        "Show Histogram (active / all plates) - Ctrl+H / Ctrl+Alt+H\n"
-        "Preferences - Ctrl+P\n\n"
+        "Single - Mod+1    Side by Side - Mod+2\n"
+        "Top and Bottom - Mod+3    2x2 - Mod+4\n\n"
+        "VIEW\n"
+        "Fullscreen - FULLSCREEN_KEYS\n"
+        "Hide Controls (menu, bars, docks) - Mod+Alt+F\n"
+        "Histogram (active / all plates) - Mod+H / Mod+Alt+H\n"
+        "Notes Overlay - N\n\n"
         "WINDOW MENU  (show / hide)\n"
         "Plate Manager - F2   FX - F3   LUTs - F4\n"
         "Remote Session - F5   Render - F6   Notes - F7\n"
@@ -59,28 +64,42 @@ gfcPlateManager::gfcPlateManager() : myGUI(nullptr) {
         "PLAYBACK\n"
         "Play / Pause - Space\n"
         "Play Direction (reverse / forward) - < / >\n"
-        "Step one frame (back / forward) - X / C  (or Left / Right)\n"
+        "Step One Frame (back / forward) - X / C  (or Left / Right)\n"
         "First / Last Frame - Home / End\n"
         "Loop Mode (once / loop / bounce) - 8 / 9 / 0\n"
         "Cycle Track on Active Plate - Up / Down\n"
-        "Set IN Point - I  (+Shift = timeline start, +Alt = load from here)\n"
-        "Set OUT Point - O  (+Shift = timeline end)\n"
-        "Load from this point on - Alt+LMB (on a track or the timeline; loads all tracks)\n\n"
+        "Set In Point - I  (+Shift = timeline start, +Alt = load from here)\n"
+        "Set Out Point - O  (+Shift = timeline end)\n"
+        "Load From Here - Alt+click a track or the timeline (loads all tracks)\n\n"
         "TRANSFORMS  (active plate)\n"
         "Fit to Screen - F  (+Shift = all plates)\n"
         "Flip Vertical - V  (+Shift = all plates)\n"
         "Flop Horizontal - M  (+Shift = all plates)\n"
         "Text Overlay Mode - T  (+Alt = all plates)\n"
-        "Reset Plate - Ctrl+R  (+Alt = all plates)\n"
+        "Reset Plate - Mod+R  (+Alt = all plates)\n"
         "Reset Color Correction - Shift+R  (+Alt = all plates)\n"
-        "Pan - LMB drag  (+Alt = all plates)\n"
-        "Zoom - Mouse Wheel\n\n"
-        "COLOR CORRECTION  (hold key + LMB drag)\n"
+        "Pan - drag  (+Alt = all plates)\n"
+        "Zoom - mouse wheel\n\n"
+        "COLOR CORRECTION  (hold the key and drag)\n"
         "Gamma / Exposure - W / E\n"
         "Brightness / Contrast / Saturation - Q / D / S\n\n"
         "REMOTE SESSIONS\n"
-        "Remote Pointer - Shift + LMB drag\n"
-        "Enter Chat - Return    Cancel - Escape";
+        "Remote Pointer - Shift+drag\n"
+        "Chat - Return    Cancel - Escape";
+    {
+#ifdef __APPLE__
+        const std::string mod = "Cmd+", fullscreen = "F11 or Cmd+Ctrl+F";
+#else
+        const std::string mod = "Ctrl+", fullscreen = "F11";
+#endif
+        auto replaceAll = [this](const std::string& from, const std::string& to) {
+            for (size_t at = helpMessage.find(from); at != std::string::npos;
+                 at = helpMessage.find(from, at + to.size()))
+                helpMessage.replace(at, from.size(), to);
+        };
+        replaceAll("Mod+", mod);
+        replaceAll("FULLSCREEN_KEYS", fullscreen);
+    }
     stopRendering=true;
     prevW=1024;
     prevH=768;

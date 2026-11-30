@@ -32,6 +32,9 @@ public:
 	std::vector<gfcPlaylistItem> *getPlaylist();
 	//direction 1(down) or -1(up)
 	void movePlaylistItem(int index, int direction) ;
+	// Move entry `from` so it ends up at `to` (both 0-based); the selected
+	// (loaded) item keeps its selection. One network update.
+	void moveItemTo(int from, int to);
 	void moveSelection(int direction);
 	void removePlaylistItem(int index);
 	void clearPlaylist(int networkNotify=1);
