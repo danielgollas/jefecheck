@@ -9,10 +9,12 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "../gfcFXUi.h"
 #include "../gfcReviewSummary.h"
 
 class gfcPlateGUI_Qt;
@@ -136,9 +138,14 @@ int  getActivePlate();
 // per-tick refreshFromPlayback() reads the current state back so the
 // playhead and frame counter advance during playback.
 void togglePlayFwd();
+// JefeCheck 1.7's transport buttons ('>' / '<'): start playing that way, switch to it while
+// playing the other way, or stop when already playing that way.
+void playForwardToggle();
+void playReverseToggle();
 void rewindPlayback();
 void fastFwdPlayback();
 void setPlayDirection(int direction);   // FLTK '.' = +1 fwd, ',' = -1 rev
+int  getPlayDirection();               // +1 forward, -1 reverse
 void seekToFrame(int frame);
 void setLoopMode(int mode);     // 0 once, 1 loop, 2 bounce
 int  getLoopMode();
@@ -296,7 +303,15 @@ struct FXParamMeta {
     float step = 0.0f;
     float defaultValue = 0.0f;
     std::vector<std::string> options;
+    // Resolved widget style: a Float is never Default (it becomes Slider).
+    fxui::Style style = fxui::Style::Default;
+    // Slider range inside [minimum, maximum], from fxui::softRange.
+    float softMinimum = 0.0f, softMaximum = 0.0f;
+    int labelR = 255, labelG = 255, labelB = 255;
 };
+
+// The fxui layout kind of a parameter type (the one mapping the bridge and panel share).
+fxui::Kind fxKindOf(FXParamType t);
 
 struct FXMeta {
     std::string name;
@@ -306,6 +321,10 @@ struct FXMeta {
     std::string description;
     bool active = false;
     bool loadedAndCompiled = false;
+    std::uint32_t instanceId = 0;
+    // Content hash of the effect's files: with instanceId, it tells two stacks apart
+    // even when a loaded stack reuses ids.
+    std::string hash;
     std::vector<FXParamMeta> params;
 };
 
@@ -313,6 +332,47 @@ struct FXMeta {
 // Walks gfcFXStack copies, so this is a snapshot — refresh on
 // plateStateChanged or after add/remove. Empty for invalid plate idx.
 std::vector<FXMeta> getFXStackMetaOnPlate(int plateIdx);
+
+// The plate's FX stack as stack XML (what a session saves), and replacing the whole
+// stack from such XML the way favourites and .fxs files load (name fallback on, saved
+// instance ids kept). Empty string / no-op for an invalid plate idx.
+std::string getFXStackXmlOnPlate(int plateIdx);
+void setFXStackXmlOnPlate(int plateIdx, const std::string& xml);
+
+// Current stack index of the FX with this instance id on the plate, or -1. Cheap
+// (no metadata copy): editors resolve their FX with it at write time, because the
+// index a card was built with goes stale when the stack changes under a drag.
+int fxIndexOfInstanceOnPlate(int plateIdx, std::uint32_t instanceId);
+
+// Headless self-test (run by --fx-test): adds the BCS effect to plate 0,
+// checks the style / soft range / label colour getFXStackMetaOnPlate reports,
+// then removes it. Prints FX-META PASS|FAIL lines; returns true on pass.
+bool fxMetaSelfTest();
+
+// Names one FX parameter by the FX's persistent instance id rather than its
+// stack position, so the reference survives reorders, saves and reloads.
+struct FXParamRef {
+    int plate = -1;
+    std::uint32_t instanceId = 0;
+    std::string varName;
+};
+
+// Sets the parameter from a normalised t in [0, 1] (clamped). Float: mapped over
+// the soft range by fxui::fromNormalized; Bool: t >= 0.5; Choice: the option at
+// round(t * (options - 1)). Texture, cube, LUT and other kinds return false, as
+// does a ref that names no FX or parameter. Repaints through setChanged().
+bool setFXParamNormalized(const FXParamRef& ref, float t);
+
+// The parameter's normalised position, the inverse of setFXParamNormalized: a
+// Float past its soft range reads 0 or 1. Empty for the kinds and refs that
+// setFXParamNormalized rejects.
+std::optional<float> getFXParamNormalized(const FXParamRef& ref);
+
+// Headless self-test (run by --fx-test): instance ids on plate 0 survive copies,
+// reorders and a save/load round trip, legacy stacks get fresh ids, and the
+// normalised setter/getter follow the id. Prints FX-ID PASS|FAIL lines; returns
+// true on pass. Leaves plate 0's stack empty.
+bool fxParamIdentitySelfTest();
 
 // Mutates an FX widget value on `plateIdx`'s stack. The Qt FX param
 // panel's editor widgets call this on user edit; gfcFX::bind reads
@@ -654,10 +714,14 @@ std::vector<ChatEntry> remoteChatEntries();
 void drawNetworkOverlay(int w, int h);
 bool remoteChatModeActive();
 void remoteChatBegin();
+void remoteChatShowNow();       // restart the chat overlay's fade (shown at full opacity)
+void remoteChatToggleShown();   // show a faded chat overlay again, or fade it out now (1.7 Ctrl+Y)
 void remoteChatCancel();
 void remoteChatBackspace();
 void remoteChatAppend(const std::string& s);
 void remoteChatSubmit();
+// The message being composed (empty outside chat mode).
+std::string remoteChatText();
 
 // Remote pointer broadcast. Sends the local cursor position to all
 // session peers. xPx/yPx are framebuffer pixel coords with GL bottom-left
@@ -883,6 +947,10 @@ void adjustAllPlatesSaturation(float delta);
 // glad into Qt headers). Calls plateManager.setChanged().
 void setAllPlatesShowPreview(bool showPreview);
 
+// Replace the on-screen help overlay (H) text. Generated from the shortcut registry; the
+// hard-coded string in gfcPlateManager is only the fallback.
+void setHelpMessage(const std::string& text);
+
 // Hit-test for the plate under viewport pixel (x, y). y is top-down
 // in Qt's coord system. Falls back to 0 in single-plate mode.
 int plateAtViewportPos(int x, int y, int viewportW, int viewportH);
@@ -907,6 +975,8 @@ void setScreenFBO(unsigned fbo);
 // plate (or all plates when the *All variant is used). All of them
 // flag plateManager dirty so the next paintGL picks up the change.
 void setFramingMode(int framingMode);
+// Current FRAMING*_ID value of the plate manager.
+int getFramingMode();
 void fitActivePlate();
 void fitAllPlates();
 void toggleFlipActive();
@@ -1172,9 +1242,26 @@ std::string getDefaultBrowsePath();
 // Color-correction favorites (slot 0..4, on the active plate).
 void saveCCFavoriteFromActive(int slot);
 void applyCCFavoriteToActive(int slot);
-bool saveCCFavoritesFile(const std::string& path);
+// Brought-back JefeCheck 1.7 keys, all on the active plate. Channel 0 R, 1 G, 2 B, 3 A
+// (a toggle follows gfcPlate: solo the channel, or back to RGB if it already is solo).
+void toggleChannelOnActive(int channel);
+bool getChannelOnActive(int channel);
+void showTrackOnActive(int track);       // 0..3
+void scrollLUTOnActive(int direction);   // +1 / -1
+// FX-stack favourites (slot 0..4): load replaces the stack, append adds to it.
+void loadFXFavoriteToActive(int slot);
+void appendFXFavoriteToActive(int slot);
+void saveFXFavoriteFromActive(int slot);
+// The favourites file holds colour and FX favourites. Colour favourites load at startup;
+// FX favourites load once the FX autoload has finished, because each FX is looked up among
+// the loaded effects. Until then a save keeps the file's FX favourites as they are.
+bool saveFavoritesFile(const std::string& path);
 bool loadCCFavoritesFile(const std::string& path);
+bool loadFXFavoritesFile(const std::string& path);
 std::string getFavoritesFilePath();   // getApplicationDataPath()+favorites.jcs
+// Tests: getFavoritesFilePath() returns `path` instead (empty = the real file again), so a
+// test that saves a favourite never touches the user's.
+void setFavoritesFilePathForTest(const std::string& path);
 
 // --- Notes dock ---------------------------------------------------------------
 // NotesPanel_Qt must not include gfcreview.h / gfcrevision.h / gfcnote.h; only

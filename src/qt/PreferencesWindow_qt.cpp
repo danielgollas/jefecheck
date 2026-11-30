@@ -6,6 +6,7 @@
 #include "../gfcTextRenderer.h"
 #include "../UIConstants.h"
 #include "qt_prefs_persist.h"
+#include "ShortcutsPage_qt.h"
 
 #include <QCheckBox>
 #include <QTimer>
@@ -18,6 +19,8 @@
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -30,25 +33,55 @@
 #include <QStandardPaths>
 #include <QString>
 #include <QVBoxLayout>
+#include "UiMetrics_qt.h"
 #include <QWidget>
 
 extern gfcSettings sett;
+
+void PreferencesWindow_Qt::onDone() {
+    writeTextPrefs();                // Text/* (deferred persistence — see header)
+    jefe::qt::writePreferences();    // everything else, shortcut preset and overrides included
+    accept();
+}
+
+void PreferencesWindow_Qt::reject() {
+    sett = *sett_backup_;            // revert live mutations
+    jefe::shortcuts::Registry::instance().restore(*shortcuts_backup_);
+    jefe::qt::applyTextPrefs();      // revert live text-renderer edits (Text/* QSettings are
+                                     // untouched; this reapplies the pre-dialog state)
+    emit viewportRepaintRequested(); // paint the reverted state before closing
+    QDialog::reject();
+}
+
+QSize PreferencesWindow_Qt::initialSize(const QSize& available) {
+    const QSize preferred(940, 660);  // room for the Shortcuts page's keyboard map above its list
+    if (!available.isValid() || available.isEmpty()) return preferred;
+    // 40 x 60 spare for the window frame and title bar.
+    return preferred.boundedTo(available - QSize(40, 60)).expandedTo(QSize(320, 240));
+}
 
 PreferencesWindow_Qt::PreferencesWindow_Qt(QWidget* parent) : QDialog(parent) {
     setWindowTitle("Preferences");
     setObjectName("preferences.dialog");
     setStyleSheet(R"(
-        QLabel[role="section"] { color:#9a9a9a; font-size:11px; font-weight:600; }
+        QLabel[role="section"] { color:#9a9a9a; font-weight:600; }
         QWidget[card="true"]   { background:#232327; border:1px solid #333; border-radius:8px; }
         QPushButton[accent="true"] { border-color:#4c6577; color:#a6c0d2; font-weight:600; }
     )");
     setAccessibleName("Preferences");
     setModal(true);
-    resize(640, 480);
+    {
+        // The parent's screen (this dialog has no window yet), else the primary one.
+        QScreen* scr = parent ? parent->screen() : screen();
+        if (!scr) scr = QGuiApplication::primaryScreen();
+        resize(initialSize(scr ? scr->availableGeometry().size() : QSize()));
+    }
 
     // Snapshot the live settings on open so Cancel can restore them verbatim
     // — pages below mutate `sett` directly as the user edits.
     sett_backup_ = std::make_unique<gfcSettings>(sett);
+    shortcuts_backup_ = std::make_unique<jefe::shortcuts::Registry::Snapshot>(
+        jefe::shortcuts::Registry::instance().snapshot());
 
     sidebar_ = new QListWidget(this);
     sidebar_->setFixedWidth(140);
@@ -69,6 +102,7 @@ PreferencesWindow_Qt::PreferencesWindow_Qt(QWidget* parent) : QDialog(parent) {
     buildFormatsPage();
     buildSearchPathsPage();
     buildRemotePage();
+    addPage(tr("Shortcuts"), new ShortcutsPage_Qt(this));  // objectName prefs.shortcuts.page
 
     sidebar_->setCurrentRow(0);
 
@@ -78,19 +112,8 @@ PreferencesWindow_Qt::PreferencesWindow_Qt(QWidget* parent) : QDialog(parent) {
     buttons->button(QDialogButtonBox::Save)->setText("Done");
     buttons->button(QDialogButtonBox::Save)->setObjectName("preferences.done.button");
     buttons->button(QDialogButtonBox::Cancel)->setObjectName("preferences.cancel.button");
-    connect(buttons, &QDialogButtonBox::accepted, this, [this]() {
-        writeTextPrefs();                // Text/* (deferred persistence — see header)
-        jefe::qt::writePreferences();   // real persistence (was a no-op)
-        accept();
-    });
-    connect(buttons, &QDialogButtonBox::rejected, this, [this]() {
-        sett = *sett_backup_;           // revert live mutations
-        jefe::qt::applyTextPrefs();     // revert live text-renderer edits (Text/*
-                                         // QSettings are untouched; this reapplies
-                                         // the pre-dialog state)
-        emit viewportRepaintRequested(); // paint the reverted state before closing
-        reject();
-    });
+    connect(buttons, &QDialogButtonBox::accepted, this, &PreferencesWindow_Qt::onDone);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
     // Live preview: repaint the viewport at ~30 Hz while this modal dialog is open
     // (a modal exec() still processes the parent's paint events).
@@ -106,7 +129,7 @@ PreferencesWindow_Qt::PreferencesWindow_Qt(QWidget* parent) : QDialog(parent) {
     split->addWidget(pages_, /*stretch*/ 1);
 
     auto* outer = new QVBoxLayout(this);
-    outer->setContentsMargins(8, 8, 8, 8);
+    outer->setContentsMargins(jefe::qt::ui::kGap, jefe::qt::ui::kGap, jefe::qt::ui::kGap, jefe::qt::ui::kGap);
     outer->addLayout(split, /*stretch*/ 1);
     outer->addWidget(buttons);
 }
@@ -114,6 +137,20 @@ PreferencesWindow_Qt::PreferencesWindow_Qt(QWidget* parent) : QDialog(parent) {
 // Out-of-line so the unique_ptr<gfcSettings> destructor sees the complete
 // type from gfcStructures.h (the header only forward-declares it).
 PreferencesWindow_Qt::~PreferencesWindow_Qt() = default;
+
+bool PreferencesWindow_Qt::showSection(const QString& pageObjectName) {
+    // By the page's objectName, not the sidebar text (which is translated).
+    for (int i = 0; i < pages_->count(); ++i) {
+        if (pages_->widget(i)->objectName() == pageObjectName) return showSection(i);
+    }
+    return false;
+}
+
+bool PreferencesWindow_Qt::showSection(int index) {
+    if (index < 0 || index >= sidebar_->count()) return false;
+    sidebar_->setCurrentRow(index);
+    return true;
+}
 
 void PreferencesWindow_Qt::addPage(const QString& title, QWidget* page) {
     sidebar_->addItem(title);
@@ -164,9 +201,9 @@ QColor liveColorDialog(QWidget* parent, const QColor& start, const QString& titl
 void configureForm(QFormLayout* form) {
     form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
-    form->setContentsMargins(14, 12, 14, 12);
-    form->setHorizontalSpacing(14);
-    form->setVerticalSpacing(8);
+    form->setContentsMargins(jefe::qt::ui::kGapGroup, jefe::qt::ui::kGapGroup, jefe::qt::ui::kGapGroup, jefe::qt::ui::kGapGroup);
+    form->setHorizontalSpacing(jefe::qt::ui::kGapGroup);
+    form->setVerticalSpacing(jefe::qt::ui::kGap);
     form->setRowWrapPolicy(QFormLayout::DontWrapRows);
     form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
 }
@@ -180,7 +217,7 @@ void PreferencesWindow_Qt::buildGeneralPage() {
     // Background color — a pure color swatch that opens a live RGB picker
     // (the viewport repaint timer previews each intermediate color).
     auto* bgBtn = new QPushButton(page);
-    bgBtn->setFixedSize(60, 22);
+    bgBtn->setFixedSize(60, jefe::qt::ui::kControlH);
     bgBtn->setObjectName("preferences.general.bgcolor.button");
     bgBtn->setToolTip(QStringLiteral("The viewport background color, shown behind and around image plates. Opens a color picker with live preview."));
     bgBtn->setAccessibleName("Background color");
@@ -203,7 +240,7 @@ void PreferencesWindow_Qt::buildGeneralPage() {
     auto* browseRow = new QWidget(page);
     auto* browseLay = new QHBoxLayout(browseRow);
     browseLay->setContentsMargins(0, 0, 0, 0);
-    browseLay->setSpacing(6);
+    browseLay->setSpacing(jefe::qt::ui::kGap);
     auto* browsePath = new QLineEdit(QString::fromStdString(sett.defaultBrowsePath), browseRow);
     browsePath->setObjectName("preferences.general.browsepath.edit");
     browsePath->setToolTip(QStringLiteral("The default folder that file dialogs open to when there is no more-recent location."));
@@ -214,6 +251,7 @@ void PreferencesWindow_Qt::buildGeneralPage() {
     });
     auto* browseBtn = new QPushButton(jefe::qticons::folder(), "Browse…", browseRow);
     browseBtn->setObjectName("preferences.general.browsepath.button");
+    jefe::qt::ui::useWidgetRect(browseBtn);   // centred with the path field
     browseBtn->setToolTip(QStringLiteral("Browse for the default folder that file dialogs open to."));
     browseBtn->setAccessibleName("Choose default browse path");
     connect(browseBtn, &QPushButton::clicked, page, [browsePath]() {
@@ -472,7 +510,7 @@ void PreferencesWindow_Qt::buildTextPage() {
 
     // Color.
     textColorBtn_ = new QPushButton(page);
-    textColorBtn_->setFixedSize(60, 22);
+    textColorBtn_->setFixedSize(60, jefe::qt::ui::kControlH);
     textColorBtn_->setObjectName("preferences.text.color.button");
     textColorBtn_->setToolTip(QStringLiteral("Color of the on-plate label text. Live preview."));
     textColorBtn_->setAccessibleName("Text color");
@@ -587,7 +625,7 @@ void PreferencesWindow_Qt::buildTextPage() {
     form->addRow("Shadow blur radius", textShadowBlurSpin_);
 
     textShadowColorBtn_ = new QPushButton(page);
-    textShadowColorBtn_->setFixedSize(60, 22);
+    textShadowColorBtn_->setFixedSize(60, jefe::qt::ui::kControlH);
     textShadowColorBtn_->setObjectName("preferences.text.shadowcolor.button");
     textShadowColorBtn_->setToolTip(QStringLiteral("Color and opacity of the text shadow. Live preview."));
     textShadowColorBtn_->setAccessibleName("Text shadow color");
@@ -896,7 +934,7 @@ void PreferencesWindow_Qt::buildRemotePage() {
     form->addRow("Fade delay (s)", pointerFade);
 
     auto* pointerColorBtn = new QPushButton(page);
-    pointerColorBtn->setFixedSize(60, 22);
+    pointerColorBtn->setFixedSize(60, jefe::qt::ui::kControlH);
     pointerColorBtn->setObjectName("preferences.remote.pointercolor.button");
     pointerColorBtn->setToolTip(QStringLiteral("The color of your pointer as seen by other participants. Live preview."));
     pointerColorBtn->setAccessibleName("Remote pointer color");

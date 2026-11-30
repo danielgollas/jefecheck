@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(jefecheck VERSION 1.7.0 LANGUAGES C CXX)
+project(jefecheck VERSION 2.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -74,6 +74,9 @@ elseif(WIN32)
 endif()
 list(APPEND JEFECHECK_SOURCES ${JEFECHECK_AUTH_SOURCES})
 
+# The dark theme is compiled in (AUTORCC) so every packaged layout finds it.
+list(APPEND JEFECHECK_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/qt/theme/theme.qrc)
+
 if(APPLE)
     find_library(JEFECHECK_SECURITY_FRAMEWORK Security REQUIRED)
     find_library(JEFECHECK_COREFOUNDATION_FRAMEWORK CoreFoundation REQUIRED)
@@ -81,6 +84,9 @@ endif()
 
 # Main executable
 add_executable(jefecheck ${JEFECHECK_SOURCES})
+
+# --shortcuts-test greps src/qt for tooltips that hard-code a key name.
+target_compile_definitions(jefecheck PRIVATE JEFE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
 # Suppress warnings in vendored RakNet code (template dependent base class issues)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
