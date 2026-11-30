@@ -1929,6 +1929,7 @@ struct KeepTimeRun {
     uint64_t admitted = 0;
     bool monotonic = true, led = false, ledInTime = false, stayed = true;
     int lead = 0;   // the cache's lead skip at the end
+    int dropped = 0, droppedAtStart = -1;   // the overlay's dropped count at the end, and just after play
     double skippedPct() const { return end > start ? 100.0 * double((end - start) - shown) / double(end - start) : 0.0; }
 };
 KeepTimeRun keepTimeRun(gfcSequence* a, LagRig& rig, int from, double secs) {
@@ -1937,6 +1938,7 @@ KeepTimeRun keepTimeRun(gfcSequence* a, LagRig& rig, int from, double secs) {
     r.start = playbackManager.getCurrentFrame();
     const uint64_t admitted0 = frameCache.stats().admitted;
     playbackManager.startPlayFwd();
+    r.droppedAtStart = playbackManager.getDroppedFrames();
     const auto t0 = std::chrono::steady_clock::now();
     int last = r.start;
     std::set<int> shown;
@@ -1957,6 +1959,7 @@ KeepTimeRun keepTimeRun(gfcSequence* a, LagRig& rig, int from, double secs) {
     r.shown = int(shown.size());
     r.admitted = frameCache.stats().admitted - admitted0;
     r.lead = frameCache.leadSkipFrames();
+    r.dropped = playbackManager.getDroppedFrames();
     playbackManager.pause();
     return r;
 }
@@ -2009,6 +2012,13 @@ int cacheKeepTimeSelfTest(const std::string& dir) {
         check(r.shown < r.end - r.start, "keep time: frames were skipped (fewer shown than elapsed)");
         check(r.end >= 100, "keep time: time was kept (frame >= 100 after 5 s)");
         check(r.admitted > 0 && double(r.shown) >= 0.6 * double(r.admitted), "keep time: at least 60% of the frames loaded were shown");
+        {   // The overlay's count: the frames passed and not shown, within a few for frames the
+            // test's per-tick sample saw differently from the advance that counted them.
+            const int missed = (r.end - r.start + 1) - r.shown;
+            std::printf("CACHE-KEEPTIME: dropped %d (missed %d)\n", r.dropped, missed);
+            check(r.dropped > 0 && std::abs(r.dropped - missed) <= 3 + missed / 10,
+                  "keep time: the dropped count matches the frames passed and not shown");
+        }
         auto c = a->audioClip();
         check(c && c->covers(0, gfcAudioClip::frameStartSample(120, 24, 1)), "keep time: the sound has no hole in the first 5 s");
     }
@@ -2022,6 +2032,7 @@ int cacheKeepTimeSelfTest(const std::string& dir) {
         check(r.monotonic && r.led && r.stayed, "keep time 60 ms: monotonic, the sound leads throughout");
         check(r.end - r.start >= 85, "keep time 60 ms: time was kept");
         check(r.skippedPct() <= 50.0, "keep time 60 ms: at most 50% of the elapsed frames skipped");
+        check(r.droppedAtStart == 0, "keep time: starting play resets the dropped count");
         check(r.admitted > 0 && double(r.shown) >= 0.6 * double(r.admitted), "keep time 60 ms: at least 60% of the frames loaded were shown");
         check(!frameCache.leadSkip(), "paused: the lead skip is off");
     }
@@ -2126,7 +2137,7 @@ int cacheEveryFrameSelfTest(const std::string& dir) {
     gfcSequence* a = lagFixture(dir, rig);
 
     // Plays `secs` from `from`; the plate draws every tick.
-    struct Run { int start, end; float fps; bool stepOne, everLed, allResident; };
+    struct Run { int start, end, dropped; float fps; bool stepOne, everLed, allResident; };
     auto run = [&](int from, double secs) {
         Run r{};
         playbackManager.setCurrentFrame(from);
@@ -2147,6 +2158,7 @@ int cacheEveryFrameSelfTest(const std::string& dir) {
         }
         r.end = playbackManager.getCurrentFrame();
         r.fps = playbackManager.getCurrentFPS();
+        r.dropped = playbackManager.getDroppedFrames();
         playbackManager.pause();
         return r;
     };
@@ -2158,6 +2170,7 @@ int cacheEveryFrameSelfTest(const std::string& dir) {
         check(r.end >= 40 && r.end <= 90, "every frame: playback slowed to the loader (frame 40..90 after 5 s)");
         check(r.fps < 20.0f, "every frame: the measured fps shows the slowdown");
         check(r.allResident, "every frame: every frame shown was resident");
+        check(r.dropped == 0, "every frame: nothing is counted as dropped");
     }
 
     {   // A very slow loader (300 ms a frame, ~3 fps): the readout keeps following it down.

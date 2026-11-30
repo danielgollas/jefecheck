@@ -127,7 +127,9 @@ void gfcPlaybackManager::update() {
                 int moved=std::abs(f-currentFrame);
                 if (moved>(endLimit-startLimit)/2) moved=1;   // a loop wrap is one frame
                 recordAdvanceForFPS(moved);
+                droppedFrames_+=moved-1;
                 currentFrame=f;
+                if (!trackManager.timelineFrameResident(currentFrame)) ++droppedFrames_;
                 updateTimeCode();
                 plateManager.setChanged();
                 boundCurrentFrameToLimits();
@@ -179,6 +181,8 @@ void gfcPlaybackManager::update() {
         }
 
         boundCurrentFrameToLimits();
+        if (keepTime() && currentFrame!=before && !trackManager.timelineFrameResident(currentFrame))
+            ++droppedFrames_;   // its time came before it loaded: the plate holds the last frame
 
         // Sound follows the picture forward: hand over to the audio clock when a native-rate track can
         // lead, otherwise play this frame's slice.
@@ -295,6 +299,7 @@ void gfcPlaybackManager::startPlayFwd() {
         currentDirection=1;
 		fpsTimer.reset();
         fpsResumed_=true;
+        droppedFrames_=0;
         // Keep time waits for the pre-play buffer; the sound leads when it ends.
         if (!(keepTime() && beginBuffering()))
             audioTryLead();
@@ -346,6 +351,7 @@ void gfcPlaybackManager::startPlayRev() {
         currentDirection=-1;
 		fpsTimer.reset();
         fpsResumed_=true;
+        droppedFrames_=0;
         if (keepTime()) beginBuffering();
     }
     myGUI->setPlayRevLabel(playing);

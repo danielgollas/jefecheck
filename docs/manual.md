@@ -406,7 +406,7 @@ Basic mode shows:
 
 - The current timeline frame (e.g., `f:0000086`)
 - The current SMPTE time relative to the first frame (e.g., `t:00:00:03:14`)
-- The current playback frame rate (e.g., `fps:24.00`)
+- The playback frame rate, the target rate and the frames dropped since you last pressed play (e.g., `fps: 23.9 / 24  dropped: 12`). Frames are dropped only with *Keep time*: one the playhead skipped, or one that was not loaded when its time came, so the previous frame stayed up. *Show every frame* never drops a frame; it slows down instead, and the first number shows it.
 - The filename of the image being shown
 - The image resolution, number of channels, and bits per component (e.g., `2048x1156x3 10bpc`)
 
