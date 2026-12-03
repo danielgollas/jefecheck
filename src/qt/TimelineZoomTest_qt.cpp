@@ -17,6 +17,7 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QSettings>
 #include <QWheelEvent>
 
 #include <cmath>
@@ -270,6 +271,45 @@ int MainWindow_Qt::runHeadlessTimelineZoomTest() {
         check("playhead-button-follows", offAfterWheel && panel->follow() && 280 >= v->start() && 281 <= end + 1e-6,
               QString("offAfterWheel=%1 follow=%2 ").arg(offAfterWheel).arg(panel->follow()) + state());
     }
+
+    // ---- Follow during playback ----
+    auto stopPlaying = [&] { if (jefe::qt::isPlaying()) jefe::qt::togglePlayFwd(); settleFor(100); };
+    {
+        jefe::qt::setInPoint(1);
+        jefe::qt::setOutPoint(300);
+        panel->setFollowMode(TimelineView_Qt::Follow::Page, /*persist*/ false);
+        panel->setFollow(true, /*persist*/ false);
+        refresh();
+        v->fitRange(1, 40);
+        jefe::qt::seekToFrame(1);
+        jefe::qt::setLoopMode(1);
+        refresh();
+        jefe::qt::togglePlayFwd();
+        QElapsedTimer t; t.start();
+        while (v->start() <= 1 && t.elapsed() < 4000) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        const double s = v->start();
+        check("follow-pages", s >= 41 && s <= 43 && panel->follow(),
+              QString("start=%1 cur=%2 follow=%3 playing=%4").arg(s).arg(jefe::qt::getCurrentFrame())
+                  .arg(panel->follow()).arg(jefe::qt::isPlaying()));
+        stopPlaying();
+    }
+    {
+        const QVariant saved = QSettings().value("Timeline/follow");
+        panel->setFollow(true, false);
+        jefe::qt::togglePlayFwd();
+        settleFor(200);
+        sendWheel(tracks, QPointF(100, 20), QPoint(0, -120), Qt::ShiftModifier);
+        const double s = v->start();
+        settleFor(500);
+        check("follow-off-by-wheel", !panel->follow() && QSettings().value("Timeline/follow") == saved
+                                     && v->start() == s,
+              QString("follow=%1 start %2->%3").arg(panel->follow()).arg(s).arg(v->start()));
+        stopPlaying();
+    }
+    refresh();
+    // No bridge getter exposes the cache's retarget count, so In, Out and the playback state stand in.
+    check("zoom-leaves-cache", jefe::qt::getInPoint() == 1 && jefe::qt::getOutPoint() == 300 && !jefe::qt::isPlaying(),
+          QString("in=%1 out=%2").arg(jefe::qt::getInPoint()).arg(jefe::qt::getOutPoint()));
 
     std::printf("TZ %s (%d failed)\n", fails ? "FAIL" : "PASS", fails);
     std::fflush(stdout);

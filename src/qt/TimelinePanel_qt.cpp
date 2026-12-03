@@ -975,8 +975,7 @@ TimelinePanel_Qt::TimelinePanel_Qt(QWidget* parent) : QWidget(parent) {
         (followMode_ == TimelineView_Qt::Follow::Centred ? centred : page)->setChecked(true);
         QAction* chosen = menu.exec(followBtn_->mapToGlobal(pos));
         if (!chosen) return;
-        followMode_ = chosen == centred ? TimelineView_Qt::Follow::Centred : TimelineView_Qt::Follow::Page;
-        QSettings().setValue("Timeline/followMode", chosen == centred ? "centred" : "page");
+        setFollowMode(chosen == centred ? TimelineView_Qt::Follow::Centred : TimelineView_Qt::Follow::Page, true);
     });
     // Rebinding a key in Preferences updates the two key-carrying tooltips.
     connect(&jefe::shortcuts::Registry::instance(), &jefe::shortcuts::Registry::changed, this, [this] {
@@ -1165,6 +1164,12 @@ void TimelinePanel_Qt::zoomToInOut() { view_->fitRange(jefe::qt::getInPoint(), j
 void TimelinePanel_Qt::showPlayhead() {
     view_->ensureVisible(jefe::qt::getCurrentFrame(), TimelineView_Qt::Follow::Page);
     setFollow(true, false);
+}
+
+void TimelinePanel_Qt::setFollowMode(TimelineView_Qt::Follow mode, bool persist) {
+    followMode_ = mode;
+    if (persist)
+        QSettings().setValue("Timeline/followMode", mode == TimelineView_Qt::Follow::Centred ? "centred" : "page");
 }
 
 void TimelinePanel_Qt::setFollow(bool on, bool persist) {

@@ -181,6 +181,7 @@ public:
     bool follow() const { return follow_; }
     void setFollow(bool on, bool persist);
     TimelineView_Qt::Follow followMode() const { return followMode_; }
+    void setFollowMode(TimelineView_Qt::Follow mode, bool persist);   // persist: Timeline/followMode
 
 public slots:
     // Pulls current frame, in/out, range, FPS, loop mode, playing state

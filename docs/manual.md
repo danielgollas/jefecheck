@@ -227,11 +227,22 @@ The **Timeline and Track Controls** show where you are in time, and let you choo
 
 The Timeline panel has a row of transport controls at the top, the timeline bar under it, and one lane per track under that.
 
-**Current Frame (F)** — Shows the current timeline frame. Type a frame number to jump to it.
+**Current Frame (F)** — Shows the current timeline frame. Type a frame number to jump to it; it can be any frame on the timeline, inside In–Out or not.
 
-**In/Out** — The **In** and **Out** boxes set the range of the timeline that plays. This is helpful if you only want to see a certain range of frames at a time. It is different from loading only a range of frames: you can change In and Out at any time without unloading or reloading anything. The timeline bar and the track lanes always show the In–Out range across their full width, so narrowing the range zooms in. You can also press `I` and `O` to set the In and Out points at the current frame, `Shift+I` and `Shift+O` to go to them, and `Alt+I` and `Alt+O` to reset them to the ends of the timeline (`Alt+X` resets both). `Alt+Shift+I` sets the In point and, with the rolling cache off (below), also reloads every track from that frame until memory is full. Whenever you load a sequence, In and Out are reset to fit it.
+**In/Out** — The **In** and **Out** boxes set the range of the timeline that plays. This is helpful if you only want to see a certain range of frames at a time. It is different from loading only a range of frames: you can change In and Out at any time without unloading or reloading anything. The length of the range shows next to the Out box, in frames and timecode (for example `48 f · 00:00:02:00`). You can also press `I` and `O` to set the In and Out points at the current frame, `Shift+I` and `Shift+O` to go to them, and `Alt+I` and `Alt+O` to reset them to the ends of the timeline (`Alt+X` resets both). `Alt+Shift+I` sets the In point and, with the rolling cache off (below), also reloads every track from that frame until memory is full. Whenever you load a sequence, In and Out are reset to fit it.
 
-**The Timeline** — Click or drag on the timeline bar to jump or scrub to any frame. The orange line is the playhead.
+**The Timeline** — Click or drag on the timeline bar to jump or scrub to any frame, including frames outside In–Out. The orange line is the playhead. Playback always stays inside In–Out: play from before In and it starts at In.
+
+**In and Out on the timeline** — In–Out shows as a band on the timeline bar, with an orange handle at each end; the frames outside it are dimmed on the bar and the lanes. Drag a handle to move In or Out. A handle snaps to the playhead and to the first and last frame of each track; hold `Shift` while dragging to turn snapping off. Hold `Cmd` (macOS) or `Ctrl` (Windows, Linux) and drag between the handles to slide the whole range without changing its length. Right-click the timeline bar for **Set In Here**, **Set Out Here** and **Reset In and Out**.
+
+**Zooming and scrolling** — Zooming the timeline never changes In, Out or what plays.
+
+- Turn the mouse wheel (or swipe up and down on a trackpad) over the timeline bar or the lanes to zoom around the pointer, or pinch on a trackpad.
+- `Shift`+wheel, or a sideways swipe, scrolls.
+- `=` and `-` zoom in and out, `\` fits the whole timeline and `Shift+\` fits In to Out. The **Fit** and **In–Out** buttons in the transport row do the same.
+- The thin scroll bar under the lanes shows which part of the timeline you are looking at, with In–Out as an orange line. Drag it to scroll, drag either end to zoom, and click beside it to jump a page.
+
+**Follow** — With the **Follow** button on, the view turns a page when the playhead runs off the edge during playback. Right-click the button to choose **Page** or **Centred** (keeps the playhead in the middle). Scrolling or zooming by hand turns Follow off; the **Playhead** button scrolls back to the playhead and turns it on again. Follow and its mode are remembered between launches.
 
 **Rolling cache** — The circular-arrow button at the right of the transport row turns the rolling cache on and off; the setting is remembered between launches. **On** (default): frames load around the playhead and unload behind it, so a clip longer than memory plays end to end. **Off**: every track loads from the In point until memory is full and keeps those frames, and playback follows the loop mode over what is loaded. `Alt`+click on the timeline or a lane, or `Alt+Shift+I`, loads from another frame.
 
@@ -259,7 +270,7 @@ The Timeline panel has a row of transport controls at the top, the timeline bar 
 
 To unload a track, use **Unload & Clear** on its strip in the Load Sequence Manager.
 
-> **Summary:** You use the Timeline controls to change the timeline range and current timeline frame, which controls what is displayed for each track according to its own settings. You use the track lanes to offset tracks, mute their sound and load from a particular frame.
+> **Summary:** You use the Timeline controls to change the In–Out range, zoom the timeline and change the current timeline frame, which controls what is displayed for each track according to its own settings. You use the track lanes to offset tracks, mute their sound and load from a particular frame.
 
 #### Playback Controls
 
