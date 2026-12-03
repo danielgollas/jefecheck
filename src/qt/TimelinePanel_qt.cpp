@@ -12,6 +12,7 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QFontMetrics>
 #include <QImage>
@@ -57,6 +58,23 @@ int xOf(const TimelineView_Qt* v, double frame, int width) {
     return int(std::clamp(x, -10000.0, double(width) + 10000.0));
 }
 
+const QColor kAccent(0xd4, 0x77, 0x1e);
+
+// Dim everything outside [in, out] across `r`; on the ruler also draw the two handles.
+void paintInOutBand(QPainter& p, const TimelineView_Qt* v, const QRect& r, int in, int out, bool handles) {
+    const int w = r.width();
+    const int xi = xOf(v, in, w), xo = xOf(v, out + 1.0, w);
+    const QColor dim(0, 0, 0, 110);
+    if (xi > r.left()) p.fillRect(QRect(r.left(), r.top(), xi - r.left(), r.height()), dim);
+    if (xo < r.right()) p.fillRect(QRect(xo, r.top(), r.right() - xo + 1, r.height()), dim);
+    if (!handles) return;
+    const int b = r.bottom();
+    p.fillRect(QRect(xi - 1, r.top(), 2, r.height()), kAccent);
+    p.fillRect(QRect(xi, b - 7, 6, 8), kAccent);        // In tab points into the band
+    p.fillRect(QRect(xo - 1, r.top(), 2, r.height()), kAccent);
+    p.fillRect(QRect(xo - 6, b - 7, 6, 8), kAccent);    // Out tab points into the band
+}
+
 // Wheel and pinch over the ruler, lanes or range bar: the same zoom and scroll everywhere.
 bool viewWheel(TimelineView_Qt* v, QWheelEvent* e) {
     if (!jefe::timeline::applyWheel(*v, *e)) return false;
@@ -77,13 +95,20 @@ TimelineScrubber_Qt::TimelineScrubber_Qt(TimelineView_Qt* view, QWidget* parent)
     setMinimumHeight(22);
     setMaximumHeight(28);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    setMouseTracking(false);
+    setMouseTracking(true);   // the cursor shows what a press would grab
     setCursor(Qt::PointingHandCursor);
     setObjectName("timeline.scrubber");
     // No focus while docked (the viewport keeps it); TimelinePanel_Qt::setTakesKeyFocus.
     setFocusPolicy(Qt::NoFocus);
     setAccessibleName("Timeline scrubber");
-    setToolTip("Click to jump · Alt-click to load every track from this frame");
+#ifdef Q_OS_MACOS
+    const QString slideKey = "Cmd";
+#else
+    const QString slideKey = "Ctrl";
+#endif
+    setToolTip(QString("Click to jump · Drag a handle to move In or Out (Shift: no snapping) · "
+                       "%1-drag between them to slide both · Alt-click to load every track from "
+                       "this frame · Right-click to set In or Out here").arg(slideKey));
     connect(view_, &TimelineView_Qt::changed, this, qOverload<>(&QWidget::update));
 }
 
@@ -156,6 +181,10 @@ void TimelineScrubber_Qt::paintEvent(QPaintEvent*) {
         p.drawText(lx, labelBase, label);
     }
 
+    // In-Out: the outside dimmed, an accent handle at In (left edge of the In cell) and at
+    // Out (right edge of the Out cell), so the band covers exactly the frames that play.
+    paintInOutBand(p, view_, r, in_, out_, /*handles*/ true);
+
     // Playhead: the accent line with a small head at the top, at its cell's left edge.
     const int x_cur = xOf(view_, current_, width());
     p.setRenderHint(QPainter::Antialiasing, true);
@@ -168,21 +197,111 @@ void TimelineScrubber_Qt::paintEvent(QPaintEvent*) {
     p.drawLine(x_cur, 0, x_cur, r.height());
 }
 
+TimelineScrubber_Qt::Hit TimelineScrubber_Qt::hitTest(QPointF pos, Qt::KeyboardModifiers mods) const {
+    constexpr double kHandlePx = 5.0;
+    const double x = pos.x();
+    const double xi = view_->xFromFrame(in_), xo = view_->xFromFrame(out_ + 1.0);
+    const double di = std::abs(x - xi), dout = std::abs(x - xo);
+    const bool nearIn = di <= kHandlePx, nearOut = dout <= kHandlePx;
+    if (nearIn && nearOut) {
+        if (di != dout) return di < dout ? Hit::InHandle : Hit::OutHandle;
+        return x > xi ? Hit::OutHandle : Hit::InHandle;
+    }
+    if (nearIn) return Hit::InHandle;
+    if (nearOut) return Hit::OutHandle;
+    if ((mods & Qt::ControlModifier) && x > xi && x < xo) return Hit::Slide;
+    return Hit::Seek;
+}
+
+void TimelineScrubber_Qt::updateCursor(QPointF pos, Qt::KeyboardModifiers mods) {
+    Qt::CursorShape want = Qt::PointingHandCursor;
+    switch (hitTest(pos, mods)) {
+    case Hit::InHandle: case Hit::OutHandle: want = Qt::SizeHorCursor; break;
+    case Hit::Slide: want = Qt::SizeAllCursor; break;
+    case Hit::Seek: break;
+    }
+    if (cursor().shape() != want) setCursor(want);
+}
+
 void TimelineScrubber_Qt::mousePressEvent(QMouseEvent* e) {
     if (e->button() != Qt::LeftButton) return;
+    pressed_ = true;
     if (e->modifiers() & Qt::AltModifier) {
         loadFromClick_ = true;   // the drag that follows must not scrub
+        drag_ = Hit::Seek;
         emit loadFrom(view_->frameFromX(e->position().x()));
         return;
     }
     loadFromClick_ = false;
-    emit seek(view_->frameFromX(e->position().x()));
+    drag_ = hitTest(e->position(), e->modifiers());
+    pressX_ = e->position().x();
+    pressIn_ = in_;
+    pressOut_ = out_;
+    pressFrom_ = jefe::qt::getFromFrame();
+    pressTo_ = std::max(jefe::qt::getToFrame(), pressFrom_);
+    // Handles snap to the playhead and to each track's first and last frame.
+    snapTargets_ = {jefe::qt::getCurrentFrame()};
+    for (int i = 0; i < 4; ++i) {
+        const auto st = jefe::qt::getTrackTimelineState(i);
+        if (!st.present) continue;
+        snapTargets_.push_back(st.rangeStart);
+        snapTargets_.push_back(st.rangeEnd);
+    }
+    if (drag_ == Hit::Seek) emit seek(view_->frameFromX(pressX_));
 }
 
 void TimelineScrubber_Qt::mouseMoveEvent(QMouseEvent* e) {
-    if ((e->buttons() & Qt::LeftButton) && !loadFromClick_) {
-        emit seek(view_->frameFromX(e->position().x()));
+    const double x = e->position().x();
+    if (!(e->buttons() & Qt::LeftButton) || !pressed_) {
+        // Hover: the modifier state comes from the system, since the ruler has no key focus.
+        updateCursor(e->position(), QGuiApplication::queryKeyboardModifiers());
+        return;
     }
+    if (loadFromClick_) return;
+    namespace tl = jefe::timeline;
+    const tl::InOut atPress{pressIn_, pressOut_};
+    const bool noSnap = e->modifiers() & Qt::ShiftModifier;
+    tl::InOut next = atPress;
+    switch (drag_) {
+    case Hit::Seek:
+        emit seek(view_->frameFromX(x));
+        return;
+    case Hit::InHandle:
+        next = tl::dragIn(atPress, tl::snapFrame(*view_, view_->boundaryFromX(x), snapTargets_, noSnap),
+                          pressFrom_, pressTo_);
+        break;
+    case Hit::OutHandle:
+        next = tl::dragOut(atPress, tl::snapFrame(*view_, view_->boundaryFromX(x) - 1, snapTargets_, noSnap),
+                           pressFrom_, pressTo_);
+        break;
+    case Hit::Slide:
+        next = tl::slideRange(atPress, view_->frameFromX(x) - view_->frameFromX(pressX_), pressFrom_, pressTo_);
+        break;
+    }
+    if (next.in != in_ || next.out != out_) {
+        setInOut(next.in, next.out);
+        emit inOutDragged(next.in, next.out);
+    }
+}
+
+void TimelineScrubber_Qt::mouseReleaseEvent(QMouseEvent* e) {
+    pressed_ = false;
+    drag_ = Hit::Seek;
+    loadFromClick_ = false;
+    updateCursor(e->position(), e->modifiers());
+}
+
+void TimelineScrubber_Qt::contextMenuEvent(QContextMenuEvent* e) {
+    const int frame = view_->frameFromX(e->pos().x());
+    QMenu menu(this);
+    QAction* setIn = menu.addAction(QString("Set In Here (%1)").arg(frame));
+    QAction* setOut = menu.addAction(QString("Set Out Here (%1)").arg(frame));
+    menu.addSeparator();
+    QAction* reset = menu.addAction("Reset In and Out");
+    QAction* chosen = menu.exec(e->globalPos());
+    if (chosen == setIn) emit contextAction(0, frame);
+    else if (chosen == setOut) emit contextAction(1, frame);
+    else if (chosen == reset) emit contextAction(2, frame);
 }
 
 // ---- TimelineTracks_Qt ----
@@ -416,6 +535,8 @@ void TimelineTracks_Qt::paintEvent(QPaintEvent*) {
         const QIcon ic = states_[i].muted ? jefe::qticons::speakerMuted() : jefe::qticons::speaker();
         ic.paint(&p, spk, Qt::AlignCenter, QIcon::Normal, QIcon::Off);
     }
+
+    paintInOutBand(p, view_, r, in_, out_, /*handles*/ false);
 
     // Read-only playhead across all lanes (alignment with the scrubber;
     // not draggable — drag is reassigned to offset).
@@ -785,8 +906,12 @@ TimelinePanel_Qt::TimelinePanel_Qt(QWidget* parent) : QWidget(parent) {
     frameSpin_->setToolTip("Current frame");
     inSpin_->setToolTip("In point: the first frame played");
     outSpin_->setToolTip("Out point: the last frame played");
+    inOutLength_ = makeSmallLabel(QString());
+    inOutLength_->setObjectName("transport.inout.length.label");
+    inOutLength_->setAccessibleName("In to Out length");
+    inOutLength_->setToolTip("Length of In to Out: frames and timecode");
     transport->addWidget(makeGroup({makePair("Frame", frameSpin_), makePair("In", inSpin_),
-                                    makePair("Out", outSpin_)}, ui::kGap));
+                                    makePair("Out", outSpin_), inOutLength_}, ui::kGap));
 
     fpsSpin_ = new QDoubleSpinBox(this);
     fpsSpin_->setRange(1.0, 120.0);
@@ -874,6 +999,18 @@ TimelinePanel_Qt::TimelinePanel_Qt(QWidget* parent) : QWidget(parent) {
             this, [](int v) { jefe::qt::seekToFrame(v); });
     connect(scrubber_, &TimelineScrubber_Qt::loadFrom,
             this, [](int v) { jefe::qt::loadAllFromFrame(v); });
+    connect(scrubber_, &TimelineScrubber_Qt::inOutDragged, this, [this](int in, int out) {
+        // Setting one point past the other drags it along, so move the leading one first.
+        if (in > jefe::qt::getInPoint()) { jefe::qt::setOutPoint(out); jefe::qt::setInPoint(in); }
+        else { jefe::qt::setInPoint(in); jefe::qt::setOutPoint(out); }
+        refreshFromPlayback();
+    });
+    connect(scrubber_, &TimelineScrubber_Qt::contextAction, this, [this](int which, int frame) {
+        if (which == 0) jefe::qt::setInPoint(frame);
+        else if (which == 1) jefe::qt::setOutPoint(frame);
+        else { jefe::qt::setInPoint(jefe::qt::getFromFrame()); jefe::qt::setOutPoint(jefe::qt::getToFrame()); }
+        refreshFromPlayback();
+    });
 
     refreshFromPlayback();
 }
@@ -945,6 +1082,8 @@ void TimelinePanel_Qt::refreshFromPlayback() {
         scrubber_->setInOut(in, out);
         tracks_->setInOut(in, out);
     }
+    if (in != lastIn_ || out != lastOut_ || fps != lastFps_)
+        inOutLength_->setText(jefe::timeline::lengthText(out - in + 1, fps));
     if (cur != lastCur_) scrubber_->setCurrentFrame(cur);
     if (playing != lastPlaying_)
         playBtn_->setIcon(playing ? jefe::qticons::pause() : jefe::qticons::play());

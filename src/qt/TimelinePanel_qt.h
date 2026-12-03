@@ -17,11 +17,13 @@
 #include <QPixmap>
 
 #include <array>
+#include <vector>
 
 #include "SequenceLoadBridge_qt.h"   // jefe::qt::TrackTimelineState
 
 class QComboBox;
 class QDoubleSpinBox;
+class QLabel;
 class QPaintEvent;
 class QMouseEvent;
 class QContextMenuEvent;
@@ -42,23 +44,41 @@ public:
     void setInOut(int in, int out);
     void setCurrentFrame(int frame);
 
+    // What a press at `pos` would grab. Alt-click (load from here) is checked before this.
+    // A handle is within 5 px of its line and beats Slide; Slide is Cmd/Ctrl strictly
+    // between the handles; anything else seeks.
+    enum class Hit { InHandle, OutHandle, Slide, Seek };
+    Hit hitTest(QPointF pos, Qt::KeyboardModifiers mods) const;
+
 signals:
     // Emitted on click or drag inside the scrubber. The frame is the cell under the
     // pointer, clamped to the view bounds (so outside In-Out too); the panel seeks to it.
     void seek(int frame);
     void loadFrom(int frame);   // Alt/Option-click: load every track from this frame
+    void inOutDragged(int in, int out);   // a handle drag or a slide; the panel applies it
+    void contextAction(int which, int frame);   // 0 Set In Here, 1 Set Out Here, 2 Reset In and Out
 
 protected:
     void paintEvent(QPaintEvent* e) override;
     void mousePressEvent(QMouseEvent* e) override;
     void mouseMoveEvent(QMouseEvent* e) override;
+    void mouseReleaseEvent(QMouseEvent* e) override;
+    void contextMenuEvent(QContextMenuEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
     void wheelEvent(QWheelEvent* e) override;
     bool event(QEvent* e) override;
 
 private:
+    void updateCursor(QPointF pos, Qt::KeyboardModifiers mods);
+
     TimelineView_Qt* view_;
     bool loadFromClick_ = false;   // an Alt-click press: the drag after it does not scrub
+    // The gesture the current press started, and In/Out, the bounds and snap targets at the press.
+    Hit drag_ = Hit::Seek;
+    bool pressed_ = false;
+    double pressX_ = 0;
+    int pressIn_ = 1, pressOut_ = 1, pressFrom_ = 1, pressTo_ = 1;
+    std::vector<int> snapTargets_;
 
     int in_ = 1;
     int out_ = 1;
@@ -170,6 +190,7 @@ private:
     QSpinBox* frameSpin_ = nullptr;
     QSpinBox* inSpin_ = nullptr;
     QSpinBox* outSpin_ = nullptr;
+    QLabel* inOutLength_ = nullptr;   // "48 f · 00:00:02:00"
     QDoubleSpinBox* fpsSpin_ = nullptr;
     QPushButton* thumbsBtn_ = nullptr;
     QPushButton* rollingCache_ = nullptr;   // rolling cache on/off (circular-arrow toggle)

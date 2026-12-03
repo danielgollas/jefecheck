@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QLabel>
 #include <QMouseEvent>
 #include <QWheelEvent>
 
@@ -123,6 +124,63 @@ int MainWindow_Qt::runHeadlessTimelineZoomTest() {
         refresh();
         check("click-outside-inout-seeks", jefe::qt::getCurrentFrame() == 250,
               QString("cur=%1 ").arg(jefe::qt::getCurrentFrame()) + state());
+    }
+
+    // ---- In/Out band and handles ----
+    using Hit = TimelineScrubber_Qt::Hit;
+    TimelineScrubber_Qt* ruler = panel->scrubber();
+    jefe::qt::setInPoint(1);
+    jefe::qt::setOutPoint(200);
+    jefe::qt::seekToFrame(150);
+    refresh();
+    const int perPx4 = std::max((v->width() - 2 * TimelineView_Qt::kPad) / 4, 2);
+    v->fitRange(100, 100 + perPx4 - 1);   // about 4 px per frame
+    refresh();
+    auto xEdge = [&](int f) { return v->xFromFrame(f); };
+    const double xOut = xEdge(201);
+    const double xMid = xEdge(140) + 0.5 / v->framesPerPx();
+    check("hit-handle-beats-slide", ruler->hitTest({xOut, 10}, Qt::ControlModifier) == Hit::OutHandle,
+          QString("xOut=%1 ").arg(xOut) + state());
+    check("hit-slide", ruler->hitTest({xMid, 10}, Qt::ControlModifier) == Hit::Slide
+                       && ruler->hitTest({xMid, 10}, Qt::NoModifier) == Hit::Seek);
+
+    drag(ruler, {xOut, 10}, {xEdge(152), 10});
+    refresh();
+    check("drag-out-snaps-playhead", jefe::qt::getOutPoint() == 150,
+          QString("out=%1 ppf=%2").arg(jefe::qt::getOutPoint()).arg(1.0 / v->framesPerPx()));
+    drag(ruler, {xEdge(151), 10}, {xEdge(152), 10}, Qt::ShiftModifier);
+    refresh();
+    check("drag-out-shift-no-snap", jefe::qt::getOutPoint() == 151, QString("out=%1").arg(jefe::qt::getOutPoint()));
+
+    {
+        const int inB = jefe::qt::getInPoint(), outB = jefe::qt::getOutPoint();
+        const int len = outB - inB;
+        const double xa = xEdge(130) + 0.5 / v->framesPerPx();
+        const int delta = v->frameFromX(xa + 40) - v->frameFromX(xa);
+        drag(ruler, {xa, 10}, {xa + 40, 10}, Qt::ControlModifier);
+        refresh();
+        check("ctrl-drag-slides", jefe::qt::getOutPoint() - jefe::qt::getInPoint() == len
+                                  && jefe::qt::getInPoint() == inB + delta,
+              QString("in %1->%2 out %3->%4 delta=%5").arg(inB).arg(jefe::qt::getInPoint()).arg(outB)
+                  .arg(jefe::qt::getOutPoint()).arg(delta));
+    }
+    {
+        const int inB = jefe::qt::getInPoint(), outB = jefe::qt::getOutPoint();
+        const double xa = xEdge(120) + 0.5 / v->framesPerPx();
+        const int fa = v->frameFromX(xa);
+        sendMouse(ruler, QEvent::MouseButtonPress, {xa, 10});
+        sendMouse(ruler, QEvent::MouseButtonRelease, {xa, 10});
+        refresh();
+        check("plain-drag-seeks", jefe::qt::getCurrentFrame() == fa && jefe::qt::getInPoint() == inB
+                                  && jefe::qt::getOutPoint() == outB,
+              QString("cur=%1 want %2").arg(jefe::qt::getCurrentFrame()).arg(fa));
+    }
+    {
+        auto* label = panel->findChild<QLabel*>("transport.inout.length.label");
+        const QString want = jefe::timeline::lengthText(jefe::qt::getOutPoint() - jefe::qt::getInPoint() + 1,
+                                                        jefe::qt::getTargetFPS());
+        check("length-label", label && label->text() == want,
+              QString("label='%1' want '%2'").arg(label ? label->text() : "missing", want));
     }
 
     std::printf("TZ %s (%d failed)\n", fails ? "FAIL" : "PASS", fails);
