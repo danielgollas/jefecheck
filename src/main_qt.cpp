@@ -69,6 +69,7 @@
 #include "qt/MovieTestMedia_qt.h"
 #include "qt/VideoEncoder_qt.h"
 #include "qt/Shortcuts_qt.h"
+#include "qt/TimelineView_qt.h"
 
 extern gfcSettings sett;
 
@@ -283,6 +284,13 @@ static bool resolveFXUiTestDir(int argc, char* argv[], std::string& dir) {
 static bool hasShortcutsTest(int argc, char* argv[]) {
     for (int i = 1; i < argc; ++i)
         if (std::strcmp(argv[i], "--shortcuts-test") == 0) return true;
+    return false;
+}
+
+// --timeline-test : headless timeline view maths self-test (zoom, scroll, snap). No argument.
+static bool hasTimelineTest(int argc, char* argv[]) {
+    for (int i = 1; i < argc; ++i)
+        if (std::strcmp(argv[i], "--timeline-test") == 0) return true;
     return false;
 }
 
@@ -669,6 +677,13 @@ int main(int argc, char* argv[]) {
     // Headless shortcut-registry self-test (--shortcuts-test): needs QApplication, no window.
     if (hasShortcutsTest(argc, argv)) {
         const int fails = jefe::shortcuts::shortcutsSelfTest();
+        std::fflush(stdout);
+        std::_Exit(fails == 0 ? 0 : 2);
+    }
+
+    // Headless timeline view maths self-test (--timeline-test): needs QApplication, no window.
+    if (hasTimelineTest(argc, argv)) {
+        const int fails = jefe::timeline::timelineSelfTest();
         std::fflush(stdout);
         std::_Exit(fails == 0 ? 0 : 2);
     }
