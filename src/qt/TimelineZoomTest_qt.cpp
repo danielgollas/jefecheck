@@ -5,15 +5,18 @@
 #include "MainWindow_qt.h"
 
 #include "SequenceLoadBridge_qt.h"
+#include "Shortcuts_qt.h"
 #include "TimelinePanel_qt.h"
 #include "TimelineView_qt.h"
 
+#include <QAction>
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QImage>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QPushButton>
 #include <QWheelEvent>
 
 #include <cmath>
@@ -218,6 +221,54 @@ int MainWindow_Qt::runHeadlessTimelineZoomTest() {
             check("rangebar-page", std::abs(v->start() - std::min(s + vis, v->hi() + 1 - vis)) < 1e-6,
                   QString("start %1->%2 vis %3").arg(s).arg(v->start()).arg(vis));
         }
+    }
+
+    // ---- Zoom keys, buttons and Follow ----
+    auto& reg = jefe::shortcuts::Registry::instance();
+    auto runCmd = [&reg](const char* id) { if (QAction* a = reg.action(id)) a->trigger(); };
+    {
+        v->fitAll();
+        jefe::qt::seekToFrame(120);
+        refresh();
+        const double fpp = v->framesPerPx();
+        const double xCur = v->xFromFrame(120);
+        runCmd("timeline.zoom-in");
+        check("key-zoom-in", std::abs(v->framesPerPx() - fpp / 1.5) < 1e-9 && std::abs(v->xFromFrame(120) - xCur) < 1e-6,
+              QString("fpp %1->%2 x %3->%4").arg(fpp).arg(v->framesPerPx()).arg(xCur).arg(v->xFromFrame(120)));
+        runCmd("timeline.zoom-out");
+        check("key-zoom-out", std::abs(v->framesPerPx() - fpp) < 1e-9, state());
+    }
+    runCmd("timeline.zoom-in");
+    runCmd("timeline.zoom-fit");
+    check("key-fit", v->isFitted(), state());
+    {
+        jefe::qt::setInPoint(50);
+        jefe::qt::setOutPoint(90);
+        refresh();
+        runCmd("timeline.zoom-inout");
+        const double xi = v->xFromFrame(50), xo = v->xFromFrame(91);
+        check("key-inout", std::abs(xi - TimelineView_Qt::kPad) <= 1 && std::abs(xo - (v->width() - TimelineView_Qt::kPad)) <= 1,
+              QString("x(in)=%1 x(out+1)=%2 w=%3").arg(xi).arg(xo).arg(v->width()));
+    }
+    {
+        QStringList missing;
+        for (const char* n : {"timeline.zoom.fit.button", "timeline.zoom.inout.button",
+                              "timeline.zoom.playhead.button", "timeline.follow.button"})
+            if (!panel->findChild<QPushButton*>(n)) missing << n;
+        check("buttons-exist", missing.isEmpty(), missing.join(", "));
+    }
+    {
+        // Scroll the playhead out of view by hand (turns Follow off), then the Playhead button.
+        jefe::qt::seekToFrame(280);
+        refresh();
+        sendWheel(tracks, QPointF(100, 20), QPoint(0, -120), Qt::ShiftModifier);   // a hand scroll
+        v->setStart(v->lo());
+        const bool offAfterWheel = !panel->follow();
+        auto* b = panel->findChild<QPushButton*>("timeline.zoom.playhead.button");
+        if (b) b->click();
+        const double end = v->start() + v->visibleFrames();
+        check("playhead-button-follows", offAfterWheel && panel->follow() && 280 >= v->start() && 281 <= end + 1e-6,
+              QString("offAfterWheel=%1 follow=%2 ").arg(offAfterWheel).arg(panel->follow()) + state());
     }
 
     std::printf("TZ %s (%d failed)\n", fails ? "FAIL" : "PASS", fails);

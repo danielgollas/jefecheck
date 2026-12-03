@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "SequenceLoadBridge_qt.h"   // jefe::qt::TrackTimelineState
+#include "TimelineView_qt.h"
 
 class QComboBox;
 class QDoubleSpinBox;
@@ -33,7 +34,6 @@ class QPushButton;
 class QSpinBox;
 class QResizeEvent;
 class QWheelEvent;
-class TimelineView_Qt;
 class TimelineRangeBar_Qt;
 
 class TimelineScrubber_Qt : public QWidget {
@@ -170,6 +170,18 @@ public:
     // W/E/Q/D/S hold drags, Return-to-chat and Escape.
     void setTakesKeyFocus(bool on);
 
+    // Zoom keys and buttons. None of these turn Follow off: they are deliberate jumps, not
+    // scrolling around (only wheel, pinch, swipe and the range bar do).
+    void zoomStep(double factor);   // around the playhead when it is in view, else the centre
+    void zoomToFit();
+    void zoomToInOut();
+    void showPlayhead();            // scroll the playhead into view and turn Follow back on
+    // Follow: while playing, keep the playhead in view (Page or Centred). persist writes
+    // QSettings Timeline/follow; a hand scroll turns it off for the session only.
+    bool follow() const { return follow_; }
+    void setFollow(bool on, bool persist);
+    TimelineView_Qt::Follow followMode() const { return followMode_; }
+
 public slots:
     // Pulls current frame, in/out, range, FPS, loop mode, playing state
     // from gfcPlaybackManager and pushes them into the widgets. Driven
@@ -196,6 +208,12 @@ private:
     QDoubleSpinBox* fpsSpin_ = nullptr;
     QPushButton* thumbsBtn_ = nullptr;
     QPushButton* rollingCache_ = nullptr;   // rolling cache on/off (circular-arrow toggle)
+    QPushButton* zoomFitBtn_ = nullptr;
+    QPushButton* zoomInOutBtn_ = nullptr;
+    QPushButton* playheadBtn_ = nullptr;
+    QPushButton* followBtn_ = nullptr;
+    bool follow_ = true;
+    TimelineView_Qt::Follow followMode_ = TimelineView_Qt::Follow::Page;
 
     // Last-seen playback values; refreshFromPlayback compares against
     // these and skips widget setters when nothing changed. Without this

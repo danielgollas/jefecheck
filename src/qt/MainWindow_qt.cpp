@@ -877,6 +877,13 @@ void MainWindow_Qt::buildDocks() {
     timelineDock_->setAccessibleName("Timeline dock");
     timelinePanelWidget_ = new TimelinePanel_Qt(timelineDock_);
     timelineDock_->setWidget(timelinePanelWidget_);
+    {
+        auto& reg = jefe::shortcuts::Registry::instance();
+        reg.bindRun("timeline.zoom-in", [this] { timelinePanelWidget_->zoomStep(1.5); });
+        reg.bindRun("timeline.zoom-out", [this] { timelinePanelWidget_->zoomStep(1.0 / 1.5); });
+        reg.bindRun("timeline.zoom-fit", [this] { timelinePanelWidget_->zoomToFit(); });
+        reg.bindRun("timeline.zoom-inout", [this] { timelinePanelWidget_->zoomToInOut(); });
+    }
     timelineDock_->setAllowedAreas(Qt::AllDockWidgetAreas);
     addDockWidget(Qt::BottomDockWidgetArea, timelineDock_);
 

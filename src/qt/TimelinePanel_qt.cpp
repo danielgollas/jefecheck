@@ -6,6 +6,7 @@
 #include "qticons.h"
 #include "FlowLayout_qt.h"
 #include "UiMetrics_qt.h"
+#include "Shortcuts_qt.h"
 
 #include <QComboBox>
 #include <QContextMenuEvent>
@@ -20,6 +21,7 @@
 #include <QKeySequence>
 #include <QInputDialog>
 #include <QLabel>
+#include <QActionGroup>
 #include <QMenu>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -936,6 +938,54 @@ TimelinePanel_Qt::TimelinePanel_Qt(QWidget* parent) : QWidget(parent) {
     ui::makeIconButton(thumbsBtn_);
     // The rate, then the thumbnails view toggle on its own: it is a view option, not part of the rate.
     transport->addWidget(makePair("FPS", fpsSpin_));
+
+    // View: zoom to fit, zoom to In-Out, show the playhead, follow it while playing.
+    using jefe::shortcuts::tooltipWithKey;
+    zoomFitBtn_ = makeButton(jefe::qticons::zoomFit(),
+                             tooltipWithKey("Zoom to fit the whole timeline", "timeline.zoom-fit"),
+                             "timeline.zoom.fit.button", "Zoom to fit");
+    zoomInOutBtn_ = makeButton(jefe::qticons::zoomInOut(),
+                               tooltipWithKey("Zoom to In / Out", "timeline.zoom-inout"),
+                               "timeline.zoom.inout.button", "Zoom to In / Out");
+    playheadBtn_ = makeButton(jefe::qticons::playhead(), "Scroll to the playhead and follow it",
+                              "timeline.zoom.playhead.button", "Show playhead");
+    followBtn_ = makeButton(jefe::qticons::follow(),
+                            "Follow the playhead while playing. Right-click: Page or Centred",
+                            "timeline.follow.button", "Follow playhead");
+    followBtn_->setCheckable(true);
+    {
+        QSettings st;
+        follow_ = st.value("Timeline/follow", true).toBool();
+        followMode_ = st.value("Timeline/followMode", "page").toString() == "centred"
+            ? TimelineView_Qt::Follow::Centred : TimelineView_Qt::Follow::Page;
+    }
+    followBtn_->setChecked(follow_);
+    followBtn_->setContextMenuPolicy(Qt::CustomContextMenu);
+    transport->addWidget(makeGroup({zoomFitBtn_, zoomInOutBtn_, playheadBtn_, followBtn_}, ui::kGapTight));
+    connect(zoomFitBtn_, &QPushButton::clicked, this, [this] { zoomToFit(); });
+    connect(zoomInOutBtn_, &QPushButton::clicked, this, [this] { zoomToInOut(); });
+    connect(playheadBtn_, &QPushButton::clicked, this, [this] { showPlayhead(); });
+    connect(followBtn_, &QPushButton::toggled, this, [this](bool on) { setFollow(on, true); });
+    connect(followBtn_, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        QMenu menu(this);
+        auto* group = new QActionGroup(&menu);
+        QAction* page = menu.addAction("Page");
+        QAction* centred = menu.addAction("Centred");
+        for (QAction* a : {page, centred}) { a->setCheckable(true); group->addAction(a); }
+        (followMode_ == TimelineView_Qt::Follow::Centred ? centred : page)->setChecked(true);
+        QAction* chosen = menu.exec(followBtn_->mapToGlobal(pos));
+        if (!chosen) return;
+        followMode_ = chosen == centred ? TimelineView_Qt::Follow::Centred : TimelineView_Qt::Follow::Page;
+        QSettings().setValue("Timeline/followMode", chosen == centred ? "centred" : "page");
+    });
+    // Rebinding a key in Preferences updates the two key-carrying tooltips.
+    connect(&jefe::shortcuts::Registry::instance(), &jefe::shortcuts::Registry::changed, this, [this] {
+        zoomFitBtn_->setToolTip(jefe::shortcuts::tooltipWithKey("Zoom to fit the whole timeline", "timeline.zoom-fit"));
+        zoomInOutBtn_->setToolTip(jefe::shortcuts::tooltipWithKey("Zoom to In / Out", "timeline.zoom-inout"));
+    });
+    // A hand scroll or zoom (wheel, pinch, swipe, range bar) turns Follow off for the session.
+    connect(view_, &TimelineView_Qt::userMoved, this, [this] { setFollow(false, false); });
+
     transport->addWidget(thumbsBtn_);
     connect(thumbsBtn_, &QPushButton::toggled, this, [this](bool on) {
         jefe::qt::setThumbnailsEnabled(on);
@@ -1091,6 +1141,8 @@ void TimelinePanel_Qt::refreshFromPlayback() {
     if (in != lastIn_ || out != lastOut_ || fps != lastFps_)
         inOutLength_->setText(jefe::timeline::lengthText(out - in + 1, fps));
     if (cur != lastCur_) scrubber_->setCurrentFrame(cur);
+    // Follow: the view turns a page (or recentres) when the playhead leaves it.
+    if (playing && follow_ && cur != lastCur_) view_->ensureVisible(cur, followMode_);
     if (playing != lastPlaying_)
         playBtn_->setIcon(playing ? jefe::qticons::pause() : jefe::qticons::play());
 
@@ -1098,6 +1150,30 @@ void TimelinePanel_Qt::refreshFromPlayback() {
     lastIn_ = in; lastOut_ = out; lastLoop_ = loop;
     lastFps_ = fps; lastPlaying_ = playing;
     lastCacheValid_ = true;
+}
+
+void TimelinePanel_Qt::zoomStep(double factor) {
+    const double xCur = view_->xFromFrame(jefe::qt::getCurrentFrame());
+    const bool inView = xCur >= TimelineView_Qt::kPad && xCur <= view_->width() - TimelineView_Qt::kPad;
+    view_->zoomAt(factor, inView ? xCur : view_->width() / 2.0);
+}
+
+void TimelinePanel_Qt::zoomToFit() { view_->fitAll(); }
+
+void TimelinePanel_Qt::zoomToInOut() { view_->fitRange(jefe::qt::getInPoint(), jefe::qt::getOutPoint()); }
+
+void TimelinePanel_Qt::showPlayhead() {
+    view_->ensureVisible(jefe::qt::getCurrentFrame(), TimelineView_Qt::Follow::Page);
+    setFollow(true, false);
+}
+
+void TimelinePanel_Qt::setFollow(bool on, bool persist) {
+    follow_ = on;
+    if (followBtn_ && followBtn_->isChecked() != on) {
+        const QSignalBlocker b(followBtn_);
+        followBtn_->setChecked(on);
+    }
+    if (persist) QSettings().setValue("Timeline/follow", on);
 }
 
 namespace jefe { namespace qt {

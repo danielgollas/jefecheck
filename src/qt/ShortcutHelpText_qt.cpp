@@ -253,6 +253,8 @@ QList<Section> sections()
              {{"inout.go-in", "go to"}, {"inout.reset-in", "timeline start"}, {"inout.set-in-load", "load from here"}}}}},
           {{{"Set OUT Point", {"inout.set-out"}, {{"inout.go-out", "go to"}, {"inout.reset-out", "timeline end"}}},
             {"Clear In and Out", {"inout.clear-both"}, {}}}},
+          {{{"Timeline Zoom In / Out", {"timeline.zoom-in", "timeline.zoom-out"},
+             {{"timeline.zoom-fit", "fit"}, {"timeline.zoom-inout", "In / Out"}}}}},
           {{}, "Load from this point on - Alt+LMB (on a track or the timeline; loads all tracks)"}}},
         {"TRANSFORMS  (active plate)",
          {{{{"Fit to Screen", {"plate.fit"}, {{"plate.fit-all", kAll}}}}},
