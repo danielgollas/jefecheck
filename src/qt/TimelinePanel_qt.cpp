@@ -109,7 +109,7 @@ TimelineScrubber_Qt::TimelineScrubber_Qt(TimelineView_Qt* view, QWidget* parent)
 #else
     const QString slideKey = "Ctrl";
 #endif
-    setToolTip(QString("Click to jump · Drag a handle to move In or Out (Shift: no snapping) · "
+    setToolTip(QString("Click to jump · Drag a handle's tab (lower half) to move In or Out (Shift: no snapping) · "
                        "%1-drag between them to slide both · Alt-click to load every track from "
                        "this frame · Right-click to set In or Out here").arg(slideKey));
     connect(view_, &TimelineView_Qt::changed, this, qOverload<>(&QWidget::update));
@@ -205,7 +205,10 @@ TimelineScrubber_Qt::Hit TimelineScrubber_Qt::hitTest(QPointF pos, Qt::KeyboardM
     const double x = pos.x();
     const double xi = view_->xFromFrame(in_), xo = view_->xFromFrame(out_ + 1.0);
     const double di = std::abs(x - xi), dout = std::abs(x - xo);
-    const bool nearIn = di <= kHandlePx, nearOut = dout <= kHandlePx;
+    // Handles grab only in the lower half, where their tabs are: the upper half always scrubs,
+    // so the playhead stays draggable when it sits on In or Out (frame 1 after a load).
+    const bool tabZone = pos.y() >= height() / 2.0;
+    const bool nearIn = tabZone && di <= kHandlePx, nearOut = tabZone && dout <= kHandlePx;
     if (nearIn && nearOut) {
         if (di != dout) return di < dout ? Hit::InHandle : Hit::OutHandle;
         return x > xi ? Hit::OutHandle : Hit::InHandle;
@@ -642,7 +645,12 @@ void TimelineTracks_Qt::paintFilmstrip(QPainter& p, int track, int laneY,
     // outlives its frame's texture, so the strip stays a map of the clip.
     // Only the visible frames, and the loop jumps over frames a drawn thumbnail covers, so
     // the work follows the pixels, not the frame count.
-    const int firstVis = std::max(s.rangeStart, view_->frameFromX(kScrubberPad));
+    // Long clips keep a thumbnail only every `stride` frames, so the walk visits those frames.
+    const int stride = jefe::timeline::thumbStride(s.numFrames);
+    auto storedFrom = [&](int f) {   // the first frame >= f that has a thumbnail slot
+        return s.rangeStart + jefe::timeline::nextThumbIndex(f - s.rangeStart, stride);
+    };
+    const int firstVis = storedFrom(std::max(s.rangeStart, view_->frameFromX(kScrubberPad)));
     const int lastVis  = std::min(s.rangeEnd, view_->frameFromX(width() - kScrubberPad));
     const double rightLimit = width() - kScrubberPad - naturalW;
     double lastRight = -1e9;
@@ -650,13 +658,13 @@ void TimelineTracks_Qt::paintFilmstrip(QPainter& p, int track, int laneY,
         const double cx = view_->xFromFrame(f + 0.5);   // the cell's centre
         double x = cx - naturalW / 2.0;
         if (x < lastRight + gap) {                    // overlaps prev → jump past it
-            f = std::max(f + 1, view_->frameFromX(lastRight + gap + naturalW / 2.0));
+            f = storedFrom(std::max(f + 1, view_->frameFromX(lastRight + gap + naturalW / 2.0)));
             continue;
         }
         const int frameIndex = f - s.rangeStart;
         const QPixmap pm = frameIndex >= 0 ? thumbPixmap(track, frameIndex) : QPixmap();
         if (pm.isNull()) {                            // not decoded yet: try a pixel further on
-            f = std::max(f + 1, view_->frameFromX(cx + 1));
+            f = storedFrom(std::max(f + 1, view_->frameFromX(cx + 1)));
             continue;
         }
         x = std::clamp(x, (double)kScrubberPad, std::max((double)kScrubberPad, rightLimit));
@@ -666,7 +674,7 @@ void TimelineTracks_Qt::paintFilmstrip(QPainter& p, int track, int laneY,
         p.drawPixmap((int)(x + 0.5), stripTop, scaled);
         if (firstThumbDrawn_[track] < 0) firstThumbDrawn_[track] = frameIndex;
         lastRight = x + naturalW;
-        ++f;
+        f = storedFrom(f + 1);
     }
 
     if (s.hasAudio) {

@@ -25,6 +25,9 @@ void TimelineView_Qt::clampAndNotify(double oldStart, double oldFpp) {
     fpp_ = std::clamp(fpp_, minFpp(), fitFpp());
     const double maxStart = std::max(double(lo_), hi_ + 1 - visibleFrames());
     start_ = std::clamp(start_, double(lo_), maxStart);
+    // Landing back on the whole timeline (zoomed all the way out) is a fit: resizes and Out
+    // changes keep refitting it, the way they do after fitAll().
+    if (fpp_ >= fitFpp() * (1 - 1e-9) && start_ <= lo_) fitted_ = true;
     if (start_ != oldStart || fpp_ != oldFpp) emit changed();
 }
 
@@ -156,6 +159,7 @@ bool applyWheel(TimelineView_Qt& v, const QWheelEvent& e) {
     const bool alt = e.modifiers() & Qt::AltModifier;
     const bool shift = e.modifiers() & Qt::ShiftModifier;
     const bool horizontal = std::abs(a.x()) > std::abs(a.y());
+    const double s0 = v.start(), z0 = v.framesPerPx();
     if (shift || (horizontal && !alt)) {
         if (!p.isNull()) v.scrollBy(-(p.x() ? p.x() : p.y()));
         else v.scrollBy(-(a.x() ? a.x() : a.y()) / 120.0 * 48);
@@ -164,15 +168,27 @@ bool applyWheel(TimelineView_Qt& v, const QWheelEvent& e) {
         if (d == 0) return false;
         v.zoomAt(std::pow(1.25, d / 120.0), e.position().x());
     }
-    v.markUserMoved();
+    // Only a wheel that moved the view counts as a hand move (turns Follow off).
+    if (v.start() != s0 || v.framesPerPx() != z0) v.markUserMoved();
     return true;
 }
 
 bool applyPinch(TimelineView_Qt& v, const QNativeGestureEvent& e) {
     if (e.gestureType() != Qt::ZoomNativeGesture) return false;
+    const double s0 = v.start(), z0 = v.framesPerPx();
     v.zoomAt(1.0 + e.value(), e.position().x());
-    v.markUserMoved();
+    if (v.start() != s0 || v.framesPerPx() != z0) v.markUserMoved();
     return true;
+}
+
+int thumbStride(int numFrames) {
+    constexpr int kMaxThumbs = 2000;   // gfcSequence::generateTextures
+    return numFrames > kMaxThumbs ? (numFrames + kMaxThumbs - 1) / kMaxThumbs : 1;
+}
+
+int nextThumbIndex(int frameIndex, int stride) {
+    stride = std::max(stride, 1);
+    return ((std::max(frameIndex, 0) + stride - 1) / stride) * stride;
 }
 
 QString lengthText(int frames, double fps) {

@@ -144,16 +144,21 @@ int MainWindow_Qt::runHeadlessTimelineZoomTest() {
     auto xEdge = [&](int f) { return v->xFromFrame(f); };
     const double xOut = xEdge(201);
     const double xMid = xEdge(140) + 0.5 / v->framesPerPx();
-    check("hit-handle-beats-slide", ruler->hitTest({xOut, 10}, Qt::ControlModifier) == Hit::OutHandle,
+    // Handles grab in the ruler's lower half (their tabs); the upper half always scrubs, so the
+    // playhead can be dragged even when it sits on In or Out (frame 1 right after a load).
+    const double yTab = ruler->height() - 4, yTop = 4;
+    check("hit-handle-beats-slide", ruler->hitTest({xOut, yTab}, Qt::ControlModifier) == Hit::OutHandle,
           QString("xOut=%1 ").arg(xOut) + state());
-    check("hit-slide", ruler->hitTest({xMid, 10}, Qt::ControlModifier) == Hit::Slide
-                       && ruler->hitTest({xMid, 10}, Qt::NoModifier) == Hit::Seek);
+    check("hit-slide", ruler->hitTest({xMid, yTab}, Qt::ControlModifier) == Hit::Slide
+                       && ruler->hitTest({xMid, yTab}, Qt::NoModifier) == Hit::Seek);
+    check("hit-top-half-seeks", ruler->hitTest({xOut, yTop}, Qt::NoModifier) == Hit::Seek
+                                && ruler->hitTest({xEdge(1), yTop}, Qt::NoModifier) == Hit::Seek);
 
-    drag(ruler, {xOut, 10}, {xEdge(152), 10});
+    drag(ruler, {xOut, yTab}, {xEdge(152), yTab});
     refresh();
     check("drag-out-snaps-playhead", jefe::qt::getOutPoint() == 150,
           QString("out=%1 ppf=%2").arg(jefe::qt::getOutPoint()).arg(1.0 / v->framesPerPx()));
-    drag(ruler, {xEdge(151), 10}, {xEdge(152), 10}, Qt::ShiftModifier);
+    drag(ruler, {xEdge(151), yTab}, {xEdge(152), yTab}, Qt::ShiftModifier);
     refresh();
     check("drag-out-shift-no-snap", jefe::qt::getOutPoint() == 151, QString("out=%1").arg(jefe::qt::getOutPoint()));
 

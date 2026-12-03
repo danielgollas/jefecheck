@@ -78,6 +78,9 @@ InOut slideRange(InOut atPress, int deltaFrames, int from, int to);
 bool applyWheel(TimelineView_Qt& v, const QWheelEvent& e);           // true = handled
 bool applyPinch(TimelineView_Qt& v, const QNativeGestureEvent& e);   // true = handled
 QString lengthText(int frames, double fps);   // "48 f · 00:00:02:00"
+// Filmstrip: gfcSequence keeps a thumbnail for every thumbStride(n)-th frame (at most 2000).
+int thumbStride(int numFrames);
+int nextThumbIndex(int frameIndex, int stride);   // the first stored index >= frameIndex
 int timelineSelfTest();   // --timeline-test: returns the fail count
 }  // namespace jefe::timeline
 

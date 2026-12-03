@@ -92,8 +92,9 @@ void TimelineRangeBar_Qt::mousePressEvent(QMouseEvent* e) {
     if (grab_ == Grab::None) {
         // Page toward the click.
         const double vis = view_->visibleFrames();
+        const double s0 = view_->start();
         view_->setStart(x < thumbRect().left() ? view_->start() - vis : view_->start() + vis);
-        view_->markUserMoved();
+        if (view_->start() != s0) view_->markUserMoved();
     }
 }
 
@@ -107,13 +108,14 @@ void TimelineRangeBar_Qt::mouseMoveEvent(QMouseEvent* e) {
         return;
     }
     const double dFrames = (x - pressX_) * framesPerBarPx();
+    const double s0 = view_->start(), z0 = view_->framesPerPx();
     switch (grab_) {
     case Grab::Thumb: view_->setStart(startAtPress_ + dFrames); break;
     case Grab::LeftEnd: view_->setSpan(std::min(startAtPress_ + dFrames, endAtPress_ - 1), endAtPress_); break;
     case Grab::RightEnd: view_->setSpan(startAtPress_, std::max(endAtPress_ + dFrames, startAtPress_ + 1)); break;
     case Grab::None: break;
     }
-    view_->markUserMoved();
+    if (view_->start() != s0 || view_->framesPerPx() != z0) view_->markUserMoved();   // a real hand move
 }
 
 void TimelineRangeBar_Qt::mouseReleaseEvent(QMouseEvent*) {

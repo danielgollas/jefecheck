@@ -141,6 +141,26 @@ int timelineSelfTest() {
     v.fitAll(); v.setBounds(1, 300); v.setWidth(616);
     check("changed-only-on-change", changes == 0, QString("changed=%1").arg(changes));
 
+    // A gesture that lands back on the fit stays fitted (resize and Out changes keep refitting),
+    // and a wheel that changes nothing is not a hand move (Follow stays on).
+    v.fitAll(); v.zoomAt(0.5, 308);
+    check("zoom-out-at-fit-stays-fitted", v.isFitted(), state(v));
+    v.zoomAt(2.0, 100); v.zoomAt(0.5, 100);
+    check("zoom-roundtrip-refits", v.isFitted(), state(v));
+    {
+        const int before = userMoves;
+        QWheelEvent e(QPointF(308, 10), QPointF(308, 10), QPoint(), QPoint(0, -120), Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+        applyWheel(v, e);
+        check("noop-wheel-no-usermove", userMoves == before && v.isFitted(), state(v));
+    }
+
+    // Long clips store a thumbnail every Nth frame (gfcSequence: at most 2000 per sequence).
+    check("thumb-stride", thumbStride(300) == 1 && thumbStride(2000) == 1 && thumbStride(2001) == 2
+                          && thumbStride(10'000'000) == 5000);
+    check("next-thumb", nextThumbIndex(0, 5) == 0 && nextThumbIndex(1, 5) == 5 && nextThumbIndex(5, 5) == 5
+                        && nextThumbIndex(7, 1) == 7);
+
     std::printf("TIMELINE-TEST %s (%d failed)\n", fails ? "FAIL" : "PASS", fails);
     return fails;
 }
