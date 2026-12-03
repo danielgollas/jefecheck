@@ -1603,6 +1603,17 @@ int main(int argc, char* argv[]) {
         break;
     }
 
+    // --timeline-zoom-test: timeline zoom, scroll, In/Out handles and Follow (windowed).
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--timeline-zoom-test") != 0) continue;
+        QTimer::singleShot(3000, &window, [&window]() {
+            const int code = window.runHeadlessTimelineZoomTest();
+            fflush(stdout);
+            std::_Exit(code);
+        });
+        break;
+    }
+
     // --ui-density-test [outDir]: every dock and dialog against the shared density rules.
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--ui-density-test") != 0) continue;

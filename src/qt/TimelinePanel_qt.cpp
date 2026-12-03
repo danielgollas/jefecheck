@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "TimelinePanel_qt.h"
+#include "TimelineView_qt.h"
 #include "SequenceLoadBridge_qt.h"
 #include "qticons.h"
 #include "FlowLayout_qt.h"
@@ -20,6 +21,9 @@
 #include <QMenu>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QNativeGestureEvent>
+#include <QResizeEvent>
+#include <QWheelEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPushButton>
@@ -37,7 +41,7 @@
 namespace {
 // Horizontal padding inside the lane area: the transport row's side margin, so frame
 // 1 of the view, the lane labels and the first transport button share one left edge.
-constexpr int kScrubberPad = 8;
+constexpr int kScrubberPad = TimelineView_Qt::kPad;
 // Lane labels sit this far inside the start of their bar (or the lane, when empty).
 constexpr int kLabelInset = 4;
 
@@ -46,28 +50,30 @@ int centredBaseline(const QFontMetrics& fm, int top, int h) {
     return top + (h + fm.ascent() - fm.descent()) / 2;
 }
 
-// Shared pixel<->frame mapping for the scrubber and the track rows so their
-// frames line up. The playable strip [from, to] sits inside `kScrubberPad`.
-int frameFromXMapped(int x, int width, int from, int to) {
-    const int span = to - from;
-    if (span <= 0) return from;
-    const int usable = std::max(width - 2 * kScrubberPad, 1);
-    const int rel = std::clamp(x - kScrubberPad, 0, usable);
-    return from + (rel * span + usable / 2) / usable;
+// Pixel x of a frame's cell edge through the view, kept in a range QPainter/int handle
+// safely when the view is zoomed far into a long timeline.
+int xOf(const TimelineView_Qt* v, double frame, int width) {
+    const double x = std::floor(v->xFromFrame(frame));
+    return int(std::clamp(x, -10000.0, double(width) + 10000.0));
 }
 
-int xFromFrameMapped(int frame, int width, int from, int to) {
-    const int span = to - from;
-    if (span <= 0) return kScrubberPad;
-    const int usable = std::max(width - 2 * kScrubberPad, 1);
-    const int rel = std::clamp(frame - from, 0, span);
-    return kScrubberPad + (rel * usable) / span;
+// Wheel and pinch over the ruler, lanes or range bar: the same zoom and scroll everywhere.
+bool viewWheel(TimelineView_Qt* v, QWheelEvent* e) {
+    if (!jefe::timeline::applyWheel(*v, *e)) return false;
+    e->accept();
+    return true;
+}
+
+bool viewPinch(TimelineView_Qt* v, QEvent* e) {
+    return e->type() == QEvent::NativeGesture
+        && jefe::timeline::applyPinch(*v, *static_cast<QNativeGestureEvent*>(e));
 }
 }  // namespace
 
 // ---- TimelineScrubber_Qt ----
 
-TimelineScrubber_Qt::TimelineScrubber_Qt(QWidget* parent) : QWidget(parent) {
+TimelineScrubber_Qt::TimelineScrubber_Qt(TimelineView_Qt* view, QWidget* parent)
+    : QWidget(parent), view_(view) {
     setMinimumHeight(22);
     setMaximumHeight(28);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -78,12 +84,13 @@ TimelineScrubber_Qt::TimelineScrubber_Qt(QWidget* parent) : QWidget(parent) {
     setFocusPolicy(Qt::NoFocus);
     setAccessibleName("Timeline scrubber");
     setToolTip("Click to jump · Alt-click to load every track from this frame");
+    connect(view_, &TimelineView_Qt::changed, this, qOverload<>(&QWidget::update));
 }
 
-void TimelineScrubber_Qt::setRange(int from, int to) {
-    if (from == from_ && to == to_) return;
-    from_ = from;
-    to_ = std::max(to, from);
+void TimelineScrubber_Qt::setInOut(int in, int out) {
+    if (in == in_ && out == out_) return;
+    in_ = in;
+    out_ = out;
     update();
 }
 
@@ -93,12 +100,18 @@ void TimelineScrubber_Qt::setCurrentFrame(int frame) {
     update();
 }
 
-int TimelineScrubber_Qt::frameFromX(int x) const {
-    return frameFromXMapped(x, width(), from_, to_);
+void TimelineScrubber_Qt::resizeEvent(QResizeEvent* e) {
+    QWidget::resizeEvent(e);
+    view_->setWidth(width());
 }
 
-int TimelineScrubber_Qt::xFromFrame(int frame) const {
-    return xFromFrameMapped(frame, width(), from_, to_);
+void TimelineScrubber_Qt::wheelEvent(QWheelEvent* e) {
+    if (!viewWheel(view_, e)) QWidget::wheelEvent(e);
+}
+
+bool TimelineScrubber_Qt::event(QEvent* e) {
+    if (viewPinch(view_, e)) return true;
+    return QWidget::event(e);
 }
 
 void TimelineScrubber_Qt::paintEvent(QPaintEvent*) {
@@ -106,31 +119,34 @@ void TimelineScrubber_Qt::paintEvent(QPaintEvent*) {
     const QRect r = rect();
     p.fillRect(r, QColor(28, 28, 28));
 
-    // Frame ruler across the view ([from, to] is the in/out range). Labels sit at
-    // multiples of the smallest "nice" step that keeps them a label-width apart; minor
-    // ticks split each step where it divides evenly.
+    // Frame ruler across the visible part of the view. Labels sit at multiples of the
+    // smallest "nice" step that keeps them a label-width apart; minor ticks split each step
+    // where it divides evenly. Work is per visible label, never per frame.
     const QFontMetrics fm = fontMetrics();
-    const int span = to_ - from_;
-    const int usable = std::max(width() - 2 * kScrubberPad, 1);
-    const int labelGap = fm.horizontalAdvance(QString::number(to_)) + 16;
+    const double pxPerFrame = 1.0 / view_->framesPerPx();
+    const int firstVis = view_->frameFromX(TimelineView_Qt::kPad);
+    const int lastVis = view_->frameFromX(width() - TimelineView_Qt::kPad);
+    const int labelGap = fm.horizontalAdvance(QString::number(view_->hi())) + 16;
     static constexpr int kSteps[] = {1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000,
-                                     2500, 5000, 10000, 25000, 50000, 100000, 250000, 1000000};
+                                     2500, 5000, 10000, 25000, 50000, 100000, 250000, 1000000,
+                                     2500000, 5000000, 10000000};
     int step = kSteps[std::size(kSteps) - 1];
     for (int st : kSteps) {
-        if (span <= 0 || double(st) * usable / span >= labelGap) { step = st; break; }
+        if (st * pxPerFrame >= labelGap) { step = st; break; }
     }
     const int minor = step % 5 == 0 ? step / 5 : (step % 2 == 0 ? step / 2 : 0);
     const int bottom = r.height();
-    if (minor > 0 && span > 0) {
+    auto firstMultiple = [](int f, int m) { return f <= 0 ? f - f % m : ((f + m - 1) / m) * m; };
+    if (minor > 0 && minor * pxPerFrame >= 4) {
         p.setPen(QColor(72, 72, 72));
-        for (int f = ((from_ + minor - 1) / minor) * minor; f <= to_; f += minor) {
-            const int x = xFromFrame(f);
+        for (int f = firstMultiple(firstVis, minor); f <= lastVis; f += minor) {
+            const int x = xOf(view_, f, width());
             p.drawLine(x, bottom - 4, x, bottom - 1);
         }
     }
     const int labelBase = fm.ascent() + 2;
-    for (int f = span > 0 ? ((from_ + step - 1) / step) * step : from_; f <= to_; f += step) {
-        const int x = xFromFrame(f);
+    for (int f = firstMultiple(firstVis, step); f <= lastVis; f += step) {
+        const int x = xOf(view_, f, width());
         p.setPen(QColor(112, 112, 112));
         p.drawLine(x, bottom - 8, x, bottom - 1);
         const QString label = QString::number(f);
@@ -138,11 +154,10 @@ void TimelineScrubber_Qt::paintEvent(QPaintEvent*) {
         const int lx = std::min(x + 3, width() - fm.horizontalAdvance(label) - 2);
         p.setPen(QColor(160, 160, 160));
         p.drawText(lx, labelBase, label);
-        if (span <= 0) break;
     }
 
-    // Playhead: the accent line with a small head at the top.
-    const int x_cur = xFromFrame(current_);
+    // Playhead: the accent line with a small head at the top, at its cell's left edge.
+    const int x_cur = xOf(view_, current_, width());
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setPen(Qt::NoPen);
     p.setBrush(QColor(0xd4, 0x77, 0x1e));
@@ -157,22 +172,25 @@ void TimelineScrubber_Qt::mousePressEvent(QMouseEvent* e) {
     if (e->button() != Qt::LeftButton) return;
     if (e->modifiers() & Qt::AltModifier) {
         loadFromClick_ = true;   // the drag that follows must not scrub
-        emit loadFrom(frameFromX(e->position().x()));
+        emit loadFrom(view_->frameFromX(e->position().x()));
         return;
     }
     loadFromClick_ = false;
-    emit seek(frameFromX(e->position().x()));
+    emit seek(view_->frameFromX(e->position().x()));
 }
 
 void TimelineScrubber_Qt::mouseMoveEvent(QMouseEvent* e) {
     if ((e->buttons() & Qt::LeftButton) && !loadFromClick_) {
-        emit seek(frameFromX(e->position().x()));
+        emit seek(view_->frameFromX(e->position().x()));
     }
 }
 
 // ---- TimelineTracks_Qt ----
 
-TimelineTracks_Qt::TimelineTracks_Qt(QWidget* parent) : QWidget(parent) {
+TimelineTracks_Qt::TimelineTracks_Qt(TimelineView_Qt* view, QWidget* parent)
+    : QWidget(parent), view_(view) {
+    if (!view_) { view_ = new TimelineView_Qt(this); ownsView_ = true; }
+    connect(view_, &TimelineView_Qt::changed, this, qOverload<>(&QWidget::update));
     // Modest floor: the timeline shares the bottom dock row with the Plate Manager,
     // so a taller floor would make it taller than the plate cards.
     setMinimumHeight(96);
@@ -196,11 +214,34 @@ int TimelineTracks_Qt::laneTopY(int track) const {
     return track * laneHeight();
 }
 
+void TimelineTracks_Qt::setInOut(int in, int out) {
+    if (in == in_ && out == out_) return;
+    in_ = in;
+    out_ = out;
+    update();
+}
+
+void TimelineTracks_Qt::resizeEvent(QResizeEvent* e) {
+    QWidget::resizeEvent(e);
+    view_->setWidth(width());
+}
+
+void TimelineTracks_Qt::wheelEvent(QWheelEvent* e) {
+    if (!viewWheel(view_, e)) QWidget::wheelEvent(e);
+}
+
+bool TimelineTracks_Qt::event(QEvent* e) {
+    if (viewPinch(view_, e)) return true;
+    return QWidget::event(e);
+}
+
 void TimelineTracks_Qt::refresh() {
-    // The timeline spans the in/out range across the full widget width (in/out
-    // are the zoom control), so map everything through [in, out].
-    const int from = jefe::qt::getInPoint();
-    const int to   = std::max(jefe::qt::getOutPoint(), from);
+    // The panel owns the view (bounds, zoom); a standalone widget fits its own to the timeline.
+    if (ownsView_) {
+        view_->setWidth(width());
+        view_->setBounds(jefe::qt::getFromFrame(), std::max(jefe::qt::getToFrame(), jefe::qt::getOutPoint()));
+        view_->fitAll();
+    }
     const int cur  = jefe::qt::getCurrentFrame();
 
     std::array<jefe::qt::TrackTimelineState, 4> next{};
@@ -231,7 +272,7 @@ void TimelineTracks_Qt::refresh() {
 
     // Cache-compare: skip the repaint when nothing a row draws has
     // changed (matches the AppKit-cascade-avoidance pattern elsewhere).
-    bool changed = toggleChanged || (from != from_ || to != to_ || cur != current_);
+    bool changed = toggleChanged || cur != current_;
     for (int i = 0; i < 4 && !changed; ++i) {
         const auto& a = states_[i];
         const auto& b = next[i];
@@ -259,7 +300,7 @@ void TimelineTracks_Qt::refresh() {
             segments_[i] = jefe::qt::getTrackLoadedSegments(i);
     }
 
-    from_ = from; to_ = to; current_ = cur; states_ = next;
+    current_ = cur; states_ = next;
     update();
 }
 
@@ -336,15 +377,16 @@ void TimelineTracks_Qt::paintEvent(QPaintEvent*) {
             continue;
         }
 
-        const int xStart = xFromFrameMapped(s.rangeStart, width(), from_, to_);
+        const int xStart = xOf(view_, s.rangeStart, width());
+        const int xLabel = labelX(s);
 
         if (jefe::qt::getThumbnailsEnabled()) {
             // Filmstrip: thumbnails + thin loaded bar, the label over the strip's top.
             paintFilmstrip(p, i, y, lh, s);
-            paintLaneLabel(p, fm, i, xStart, y + 2 + fm.ascent() + 1, maxRight, s);
+            paintLaneLabel(p, fm, i, xLabel, y + 2 + fm.ascent() + 1, maxRight, s);
         } else {
             // Sequence bar across [rangeStart, rangeEnd] in dark gray.
-            const int xEnd   = xFromFrameMapped(s.rangeEnd,   width(), from_, to_);
+            const int xEnd   = xOf(view_, s.rangeEnd + 1, width());
             const int barTop = y + 3;
             const int barH   = lh - 8;
             const QRect bar(xStart, barTop, std::max(xEnd - xStart, 1), barH);
@@ -352,13 +394,13 @@ void TimelineTracks_Qt::paintEvent(QPaintEvent*) {
 
             // Loaded frames: light desaturated green, one rectangle per resident run (a buffer bar).
             for (const auto& seg : segments_[i]) {
-                const int xL0 = xFromFrameMapped(seg.first,  width(), from_, to_);
-                const int xL1 = xFromFrameMapped(seg.second, width(), from_, to_);
+                const int xL0 = xOf(view_, seg.first, width());
+                const int xL1 = xOf(view_, seg.second + 1, width());
                 p.fillRect(QRect(xL0, barTop, std::max(xL1 - xL0, 1), barH), QColor(150, 185, 150));
             }
 
             // Label (track letter + file name, and the offset when there is one).
-            paintLaneLabel(p, fm, i, xStart, centredBaseline(fm, barTop, barH), maxRight, s);
+            paintLaneLabel(p, fm, i, xLabel, centredBaseline(fm, barTop, barH), maxRight, s);
             if (s.hasAudio && lh >= 24)
                 paintWaveform(p, i, QRect(xStart, y + lh - 2 - 8 - 3, std::max(xEnd - xStart, 1), 8), s);
         }
@@ -377,14 +419,19 @@ void TimelineTracks_Qt::paintEvent(QPaintEvent*) {
 
     // Read-only playhead across all lanes (alignment with the scrubber;
     // not draggable — drag is reassigned to offset).
-    const int xCur = xFromFrameMapped(current_, width(), from_, to_);
+    const int xCur = xOf(view_, current_, width());
     p.setPen(QPen(QColor(0xd4, 0x77, 0x1e), 1));
     p.drawLine(xCur, 0, xCur, r.height());
 }
 
+int TimelineTracks_Qt::labelX(const jefe::qt::TrackTimelineState& s) const {
+    // Pinned to the left of the visible part of the bar, so it never scrolls off.
+    return std::max(xOf(view_, s.rangeStart, width()), kScrubberPad);
+}
+
 QRect TimelineTracks_Qt::speakerRect(int track, const jefe::qt::TrackTimelineState& s) const {
     if (!s.present || !s.hasAudio) return QRect();
-    const int xStart = xFromFrameMapped(s.rangeStart, width(), from_, to_);
+    const int xStart = labelX(s);
     const int lh = laneHeight();
     const QFontMetrics fm(font());
     const int x = xStart + 4 + fm.horizontalAdvance(QChar('A' + track)) + 6;
@@ -399,14 +446,13 @@ void TimelineTracks_Qt::paintWaveform(QPainter& p, int track, const QRect& strip
     if (!w.present || w.peaks.empty() || w.rateNum <= 0) return;
     QColor c(150, 185, 150);
     if (s.muted) c.setAlphaF(0.35);
-    const int usable = std::max(width() - 2 * kScrubberPad, 1);
-    const double span = std::max(to_ - from_, 1);
+    const double start = view_->start(), fpp = view_->framesPerPx();
     const int x0 = std::max(strip.left(), kScrubberPad);
     const int x1 = std::min(strip.right(), width() - kScrubberPad);
     // timeline frame -> movie sample: movie frame = frame - 1 - offset; 48 kHz.
     const double samplesPerFrame = 48000.0 * w.rateDen / w.rateNum;
     auto binAt = [&](double px) {
-        const double frame = from_ + (px - kScrubberPad) * span / usable;
+        const double frame = start + (px - kScrubberPad) * fpp;
         const double sample = (frame - 1 - s.offset) * samplesPerFrame;
         return (sample - double(w.firstSample)) * w.binsPerSecond / 48000.0;
     };
@@ -428,12 +474,6 @@ void TimelineTracks_Qt::paintWaveform(QPainter& p, int track, const QRect& strip
 int TimelineTracks_Qt::trackAtY(int y) const {
     const int t = y / std::max(laneHeight(), 1);
     return std::clamp(t, 0, 3);
-}
-
-double TimelineTracks_Qt::pxPerFrame() const {
-    const int span = std::max(to_ - from_, 1);
-    const int usable = std::max(width() - 2 * kScrubberPad, 1);
-    return std::max((double)usable / span, 0.001);
 }
 
 QPixmap TimelineTracks_Qt::thumbPixmap(int track, int frameIndex) {
@@ -476,18 +516,25 @@ void TimelineTracks_Qt::paintFilmstrip(QPainter& p, int track, int laneY,
 
     // Walk the whole visible track, not just the loaded frames: a thumbnail
     // outlives its frame's texture, so the strip stays a map of the clip.
-    const int firstVis = std::max(s.rangeStart, from_);
-    const int lastVis  = std::min(s.rangeEnd, to_);
+    // Only the visible frames, and the loop jumps over frames a drawn thumbnail covers, so
+    // the work follows the pixels, not the frame count.
+    const int firstVis = std::max(s.rangeStart, view_->frameFromX(kScrubberPad));
+    const int lastVis  = std::min(s.rangeEnd, view_->frameFromX(width() - kScrubberPad));
     const double rightLimit = width() - kScrubberPad - naturalW;
     double lastRight = -1e9;
-    for (int f = firstVis; f <= lastVis; ++f) {
-        const double cx = xFromFrameMapped(f, width(), from_, to_);
+    for (int f = firstVis; f <= lastVis; ) {
+        const double cx = view_->xFromFrame(f + 0.5);   // the cell's centre
         double x = cx - naturalW / 2.0;
-        if (x < lastRight + gap) continue;            // overlaps prev → skip
+        if (x < lastRight + gap) {                    // overlaps prev → jump past it
+            f = std::max(f + 1, view_->frameFromX(lastRight + gap + naturalW / 2.0));
+            continue;
+        }
         const int frameIndex = f - s.rangeStart;
-        if (frameIndex < 0) continue;
-        const QPixmap pm = thumbPixmap(track, frameIndex);
-        if (pm.isNull()) continue;                    // not decoded yet
+        const QPixmap pm = frameIndex >= 0 ? thumbPixmap(track, frameIndex) : QPixmap();
+        if (pm.isNull()) {                            // not decoded yet: try a pixel further on
+            f = std::max(f + 1, view_->frameFromX(cx + 1));
+            continue;
+        }
         x = std::clamp(x, (double)kScrubberPad, std::max((double)kScrubberPad, rightLimit));
         // Target matches the source aspect, so this fills exactly — no pad/crop.
         const QPixmap scaled = pm.scaled(naturalW, stripH, Qt::IgnoreAspectRatio,
@@ -495,18 +542,19 @@ void TimelineTracks_Qt::paintFilmstrip(QPainter& p, int track, int laneY,
         p.drawPixmap((int)(x + 0.5), stripTop, scaled);
         if (firstThumbDrawn_[track] < 0) firstThumbDrawn_[track] = frameIndex;
         lastRight = x + naturalW;
+        ++f;
     }
 
     if (s.hasAudio) {
-        const int xA = xFromFrameMapped(s.rangeStart, width(), from_, to_);
-        const int xB = xFromFrameMapped(s.rangeEnd, width(), from_, to_);
+        const int xA = xOf(view_, s.rangeStart, width());
+        const int xB = xOf(view_, s.rangeEnd + 1, width());
         paintWaveform(p, track, QRect(xA, laneY + laneH - barH - 1 - waveH, std::max(xB - xA, 1), waveH), s);
     }
 
     // Thin loaded bar beneath the strip.
     for (const auto& seg : segments_[track]) {
-        const int xL0 = xFromFrameMapped(seg.first,  width(), from_, to_);
-        const int xL1 = xFromFrameMapped(seg.second, width(), from_, to_);
+        const int xL0 = xOf(view_, seg.first, width());
+        const int xL1 = xOf(view_, seg.second + 1, width());
         p.fillRect(QRect(xL0, laneY + laneH - barH - 1, std::max(xL1 - xL0, 1), barH),
                    QColor(150, 185, 150));
     }
@@ -528,8 +576,7 @@ void TimelineTracks_Qt::mousePressEvent(QMouseEvent* e) {
 
     if (e->modifiers() & Qt::AltModifier) {
         // Alt+click: load the track's sequence from the clicked frame on.
-        const int frame = frameFromXMapped((int)e->position().x(),
-                                           width(), from_, to_);
+        const int frame = view_->frameFromX(e->position().x());
         jefe::qt::startLoadingTrackAt(track, frame);
         return;
     }
@@ -552,7 +599,7 @@ void TimelineTracks_Qt::mouseMoveEvent(QMouseEvent* e) {
     dragAccumPx_ += (x - dragPrevX_);
     dragPrevX_ = x;
 
-    const double frameW = pxPerFrame();
+    const double frameW = 1.0 / view_->framesPerPx();   // one frame of offset per cell width
     while (dragAccumPx_ >= frameW || dragAccumPx_ <= -frameW) {
         const int step = dragAccumPx_ > 0 ? 1 : -1;
         jefe::qt::setTrackOffset(dragTrack_,
@@ -642,6 +689,7 @@ void TimelinePanel_Qt::setTakesKeyFocus(bool on) {
 TimelinePanel_Qt::TimelinePanel_Qt(QWidget* parent) : QWidget(parent) {
     setObjectName("timeline.panel");
     setAccessibleName("Timeline and transport");
+    view_ = new TimelineView_Qt(this);
 
     namespace ui = jefe::qt::ui;
     // Wrapping row: four groups that flow onto extra lines in a narrow dock.
@@ -735,8 +783,8 @@ TimelinePanel_Qt::TimelinePanel_Qt(QWidget* parent) : QWidget(parent) {
     outSpin_ = makeSpin(1, 99999,
                         "transport.out.spin", "Out point");
     frameSpin_->setToolTip("Current frame");
-    inSpin_->setToolTip("In point: the first frame played, and the left edge of the timeline");
-    outSpin_->setToolTip("Out point: the last frame played, and the right edge of the timeline");
+    inSpin_->setToolTip("In point: the first frame played");
+    outSpin_->setToolTip("Out point: the last frame played");
     transport->addWidget(makeGroup({makePair("Frame", frameSpin_), makePair("In", inSpin_),
                                     makePair("Out", outSpin_)}, ui::kGap));
 
@@ -784,8 +832,8 @@ TimelinePanel_Qt::TimelinePanel_Qt(QWidget* parent) : QWidget(parent) {
         QSettings().setValue("Engine/rollingCache", on);
     });
 
-    scrubber_ = new TimelineScrubber_Qt(this);
-    tracks_   = new TimelineTracks_Qt(this);
+    scrubber_ = new TimelineScrubber_Qt(view_, this);
+    tracks_   = new TimelineTracks_Qt(view_, this);
 
     auto* outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
@@ -870,11 +918,12 @@ void TimelinePanel_Qt::refreshFromPlayback() {
         const QSignalBlocker bFps(fpsSpin_);
         const QSignalBlocker bLoop(loopMode_);
 
-        // The view is the in/out range, so the current-frame spin is bounded by [in, out].
-        // Re-set ranges only when in/out changed: setRange fires AX notifications.
+        // The current frame can sit anywhere on the timeline, outside In-Out too, so its
+        // spin covers the view bounds [from, max(to, out)]. Re-set ranges only on a change:
+        // setRange fires AX notifications.
         constexpr int kRangeMax = 9999999;
-        if (in != lastIn_ || out != lastOut_) {
-            frameSpin_->setRange(std::max(in, 1), std::max(out, 1));
+        if (from != lastFrom_ || to != lastTo_ || out != lastOut_) {
+            frameSpin_->setRange(std::max(from, 1), std::max({to, out, 1}));
             inSpin_->setRange(1, kRangeMax);
             outSpin_->setRange(1, kRangeMax);
         }
@@ -888,10 +937,13 @@ void TimelinePanel_Qt::refreshFromPlayback() {
         }
     }
 
-    // The scrubber maps the in/out view across the full width (same as the
-    // track rows), so its range IS [in, out]; no separate in/out highlight.
+    // The view spans the whole timeline, including an Out past `to`. A load (from or to
+    // moved) refits; anything else keeps the zoom (setBounds refits only a fitted view).
+    view_->setBounds(from, std::max(to, out));
+    if (from != lastFrom_ || to != lastTo_) view_->fitAll();
     if (in != lastIn_ || out != lastOut_) {
-        scrubber_->setRange(in, out);
+        scrubber_->setInOut(in, out);
+        tracks_->setInOut(in, out);
     }
     if (cur != lastCur_) scrubber_->setCurrentFrame(cur);
     if (playing != lastPlaying_)
