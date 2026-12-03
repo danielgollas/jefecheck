@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "TimelinePanel_qt.h"
 #include "TimelineView_qt.h"
+#include "TimelineRangeBar_qt.h"
 #include "SequenceLoadBridge_qt.h"
 #include "qticons.h"
 #include "FlowLayout_qt.h"
@@ -911,7 +912,9 @@ TimelinePanel_Qt::TimelinePanel_Qt(QWidget* parent) : QWidget(parent) {
     inOutLength_->setAccessibleName("In to Out length");
     inOutLength_->setToolTip("Length of In to Out: frames and timecode");
     transport->addWidget(makeGroup({makePair("Frame", frameSpin_), makePair("In", inSpin_),
-                                    makePair("Out", outSpin_), inOutLength_}, ui::kGap));
+                                    makePair("Out", outSpin_)}, ui::kGap));
+    // Its own flow item right after Out, so a narrow dock wraps it instead of clipping the group.
+    transport->addWidget(inOutLength_);
 
     fpsSpin_ = new QDoubleSpinBox(this);
     fpsSpin_->setRange(1.0, 120.0);
@@ -959,6 +962,7 @@ TimelinePanel_Qt::TimelinePanel_Qt(QWidget* parent) : QWidget(parent) {
 
     scrubber_ = new TimelineScrubber_Qt(view_, this);
     tracks_   = new TimelineTracks_Qt(view_, this);
+    rangeBar_ = new TimelineRangeBar_Qt(view_, this);
 
     auto* outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
@@ -966,6 +970,7 @@ TimelinePanel_Qt::TimelinePanel_Qt(QWidget* parent) : QWidget(parent) {
     outer->addWidget(transportHost);
     outer->addWidget(scrubber_);
     outer->addWidget(tracks_, /*stretch*/ 1);
+    outer->addWidget(rangeBar_);
 
     setMinimumWidth(360);
 
@@ -1081,6 +1086,7 @@ void TimelinePanel_Qt::refreshFromPlayback() {
     if (in != lastIn_ || out != lastOut_) {
         scrubber_->setInOut(in, out);
         tracks_->setInOut(in, out);
+        rangeBar_->setInOut(in, out);
     }
     if (in != lastIn_ || out != lastOut_ || fps != lastFps_)
         inOutLength_->setText(jefe::timeline::lengthText(out - in + 1, fps));

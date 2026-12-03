@@ -16,6 +16,7 @@
 #include <QMouseEvent>
 #include <QWheelEvent>
 
+#include <cmath>
 #include <cstdio>
 
 namespace {
@@ -181,6 +182,42 @@ int MainWindow_Qt::runHeadlessTimelineZoomTest() {
                                                         jefe::qt::getTargetFPS());
         check("length-label", label && label->text() == want,
               QString("label='%1' want '%2'").arg(label ? label->text() : "missing", want));
+    }
+
+    // ---- Range scroll bar ----
+    QWidget* bar = panel->findChild<QWidget*>("timeline.rangebar");
+    check("rangebar-exists", bar != nullptr && bar->height() == 12,
+          QString("h=%1").arg(bar ? bar->height() : -1));
+    if (bar) {
+        const double barUsable = bar->width() - 2 * TimelineView_Qt::kPad;
+        const double total = v->hi() - v->lo() + 1;
+        auto barX = [&](double frame) { return TimelineView_Qt::kPad + (frame - v->lo()) * barUsable / total; };
+        v->fitAll();
+        v->zoomAt(4.0, v->width() / 2.0);
+        {
+            const double s = v->start();
+            const double mid = barX(v->start() + v->visibleFrames() / 2);
+            drag(bar, {mid, 6}, {mid + 50, 6});
+            const double want = 50 * total / barUsable;
+            check("rangebar-drag-scrolls", std::abs((v->start() - s) - want) <= 1.0,
+                  QString("moved %1 want %2").arg(v->start() - s).arg(want));
+        }
+        {
+            const double left = v->start(), vis = v->visibleFrames();
+            const double rightEdge = barX(v->start() + vis) - 1;
+            drag(bar, {rightEdge, 6}, {rightEdge - 30, 6});
+            check("rangebar-end-zooms", v->visibleFrames() < vis && std::abs(v->start() - left) < 1e-6,
+                  QString("vis %1->%2 start %3->%4").arg(vis).arg(v->visibleFrames()).arg(left).arg(v->start()));
+        }
+        {
+            v->setStart(v->lo());
+            const double s = v->start(), vis = v->visibleFrames();
+            const double x = barX(v->start() + vis) + 20;
+            sendMouse(bar, QEvent::MouseButtonPress, {x, 6});
+            sendMouse(bar, QEvent::MouseButtonRelease, {x, 6});
+            check("rangebar-page", std::abs(v->start() - std::min(s + vis, v->hi() + 1 - vis)) < 1e-6,
+                  QString("start %1->%2 vis %3").arg(s).arg(v->start()).arg(vis));
+        }
     }
 
     std::printf("TZ %s (%d failed)\n", fails ? "FAIL" : "PASS", fails);

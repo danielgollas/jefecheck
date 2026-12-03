@@ -34,6 +34,7 @@ class QSpinBox;
 class QResizeEvent;
 class QWheelEvent;
 class TimelineView_Qt;
+class TimelineRangeBar_Qt;
 
 class TimelineScrubber_Qt : public QWidget {
     Q_OBJECT
@@ -181,6 +182,7 @@ private:
     TimelineView_Qt* view_ = nullptr;
     TimelineScrubber_Qt* scrubber_ = nullptr;
     TimelineTracks_Qt* tracks_ = nullptr;
+    TimelineRangeBar_Qt* rangeBar_ = nullptr;
     QPushButton* rewBtn_ = nullptr;
     QPushButton* stepBackBtn_ = nullptr;
     QPushButton* playBtn_ = nullptr;
