@@ -297,6 +297,7 @@ void gfcPlaybackManager::startPlayFwd() {
     } else { //just start playing fwd
         playing=true;
         currentDirection=1;
+        enterPlayLimits();
 		fpsTimer.reset();
         fpsResumed_=true;
         droppedFrames_=0;
@@ -349,6 +350,7 @@ void gfcPlaybackManager::startPlayRev() {
     } else { //just start playing rev
         playing=true;
         currentDirection=-1;
+        enterPlayLimits();
 		fpsTimer.reset();
         fpsResumed_=true;
         droppedFrames_=0;
@@ -1027,6 +1029,18 @@ void gfcPlaybackManager::cacheSyncTransport(bool force) {
     cacheSentRolling=true;
     cacheSentStart=s0; cacheSentEnd=e0; cacheSentMode=playbackMode; cacheSentDir=currentDirection; cacheSentFPS=targetFPS;
     frameCache.setTransport(currentFrame, currentDirection, playbackMode, s0, e0, targetFPS);
+}
+
+// Play from a playhead parked outside the limits: jump inside first (before In lands on In, past
+// Out on Out), so the pre-play buffer, the sound and the cache all start from the frame that plays.
+void gfcPlaybackManager::enterPlayLimits() {
+    const int s0=getStartLimit(), e0=getEndLimit();
+    if (currentFrame>=s0 && currentFrame<=e0) return;
+    currentFrame=std::clamp(currentFrame, s0, std::max(s0, e0));
+    cacheSyncTransport();
+    cacheRetarget(currentFrame);
+    trackManager.retargetAudio(currentFrame);
+    myGUI->setCurrentFrame(currentFrame);
 }
 
 void gfcPlaybackManager::cacheRetarget(int frame) {

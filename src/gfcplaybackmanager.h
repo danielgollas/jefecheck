@@ -151,6 +151,7 @@ private: //private made public while debugging
     bool cacheSentRolling=true;
     int fillAnchor_=1;                            // rolling off: where the load fills forward from
     void cacheRetarget(int frame);                // a jump: no-op with the rolling cache off
+    void enterPlayLimits();                       // play from outside the limits: jump inside first
     void cacheAdvance(int frame, int direction=0);
     bool fillLimits(int priority, int& start, int& end);  // rolling off: Shortest/Longest over what is loaded
 	gfcTimer timer;

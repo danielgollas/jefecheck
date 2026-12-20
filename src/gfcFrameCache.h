@@ -144,9 +144,10 @@ private:
     const Walk& walk() const;
     Params params() const;
     int timelineScore(int t, const Params& p) const;   // ignores pins / on-screen
-    // t is the playhead's own frame or one of the next M-1 in the play
-    // direction, all outside the limits: the step k from the playhead, else -1.
+    // t is the playhead's own frame, one of the next second's in the play direction or one of the M
+    // before it, all outside the limits: its step from the playhead (ahead first), else -1.
     int playheadRunStep(int t, const Params& p) const;
+    int playheadRunAhead(const Params& p) const;   // one second of frames, at least M
     bool hasFootage(const Track& tr) const { return tr.table && tr.first >= 0 && tr.last >= tr.first; }
     bool isCandidate(int t, const Params& p) const;
     int64_t budgetLocked() const;
