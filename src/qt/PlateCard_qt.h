@@ -83,7 +83,6 @@ public:
     // on a different card or via plateManager.setActiveQuad()).
     // Sets the `active` dynamic property the theme draws the orange border from;
     // re-polishes only when the value changes.
-    void setActiveHighlight(bool on);
 
     // Marks a card whose plate the current viewport layout doesn't show: dashed
     // border, dimmed captions (theme rules on the `offscreen` property).

@@ -200,8 +200,8 @@ static QString resolveFXMultiTestFile(int argc, char* argv[]) {
     return QString();
 }
 
-// --plate-frame-test : headless check that the orange active-plate frame shows in
-// multi-plate layouts only and never reaches a rendered frame. Takes no argument.
+// --plate-frame-test : checks that no plate layout draws an orange active-plate frame on
+// screen or in a rendered frame. Takes no argument.
 static bool hasPlateFrameTest(int argc, char* argv[]) {
     for (int i = 1; i < argc; ++i)
         if (std::strcmp(argv[i], "--plate-frame-test") == 0) return true;

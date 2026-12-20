@@ -202,7 +202,6 @@ void PlateManager_Qt::syncToViewport() {
 }
 
 void PlateManager_Qt::updateHighlights(int framingMode, int activePlate) {
-    for (auto* card : cards_) card->setActiveHighlight(card->id() == activePlate);
     if (miniMap_) miniMap_->setState(framingMode, activePlate);
 }
 

@@ -371,13 +371,12 @@ QProgressBar {
 }
 QProgressBar::chunk { background: #d4771e; border-radius: 2px; }
 
-/* Plate Manager cards: grey captions beside their fields, the orange active-plate
-   border, and the offscreen look for a plate the viewport layout doesn't show. */
+/* Plate Manager cards: grey captions beside their fields and the offscreen look for a
+   plate the viewport layout doesn't show. No active-plate border: the title-bar plate
+   map shows which plate is active. */
 PlateCard_Qt QLabel[plateCaption="true"] { color: #a0a0a0; }
-PlateCard_Qt[active="true"] { border: 1px solid #d4771e; }
 PlateCard_Qt[offscreen="true"] QLabel { color: #888888; }
 PlateCard_Qt[offscreen="true"] { border: 1px dashed #3a3a3a; }
-PlateCard_Qt[offscreen="true"][active="true"] { border-color: #d4771e; }
 
 /* Playlist and Notes docks: secondary text (index, track details, status lines),
    the accent-outlined selection behind playlist cards (cards paint over the item,

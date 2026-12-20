@@ -10,7 +10,7 @@ namespace jefe { namespace platelayout {
 enum class PlateMode { Active = 0, Visible = 1, All = 2 };
 enum class DockShape { Row, Column, Floating };
 
-// Top-down pixel rectangle for a plate (or GL bottom-up from activeFrameRectGL).
+// Top-down pixel rectangle for a plate.
 struct Cell {
     int plate; int x, y, w, h;
     bool operator==(const Cell& o) const {
@@ -24,6 +24,7 @@ struct GridPos {
     }
 };
 
+// The theme accent; --plate-frame-test checks no plate draws it on screen or in renders.
 constexpr int kAccentR = 212, kAccentG = 119, kAccentB = 30;
 
 std::vector<int> visiblePlates(int framingMode);
@@ -32,13 +33,10 @@ std::vector<GridPos> arrange(PlateMode mode, int framingMode, int activePlate,
                              DockShape shape, int maxCols);
 std::vector<Cell> cellsFor(int framingMode, int w, int h);
 int plateAtPoint(int framingMode, int x, int y, int w, int h);
-bool showActiveFrame(int framingMode);
-Cell activeFrameRectGL(int framingMode, int activePlate, int w, int h);
 int rowMaxCols(int budgetPx, int cardW, int gap);
 // Columns for n cards in a row that fits `fit`: n when they fit, else an even wrap
 // (ceil(n / ceil(n / fit))), so 4 cards that fit 3 go 2+2.
 int balancedRowCols(int n, int fit);
-int activeFrameThicknessPx(float dpiScale);
 
 bool runPlateLayoutSelfTest();
 

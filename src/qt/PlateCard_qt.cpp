@@ -607,11 +607,6 @@ void setStyleProperty(QWidget* w, const char* name, bool on, bool children) {
 }
 }  // namespace
 
-void PlateCard_Qt::setActiveHighlight(bool on) {
-    // Border-only cue in the theme's orange (PlateCard_Qt[active="true"]).
-    setStyleProperty(this, "active", on, /*children=*/false);
-}
-
 void PlateCard_Qt::setOffscreen(bool on) {
     // Dashed border and dimmed captions (PlateCard_Qt[offscreen="true"]).
     setStyleProperty(this, "offscreen", on, /*children=*/true);

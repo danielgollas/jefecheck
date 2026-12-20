@@ -82,21 +82,9 @@ int plateAtPoint(int framingMode, int x, int y, int w, int h) {
     return -1;
 }
 
-bool showActiveFrame(int framingMode) { return visiblePlates(framingMode).size() > 1; }
-
-Cell activeFrameRectGL(int framingMode, int activePlate, int w, int h) {
-    for (const Cell& c : cellsFor(framingMode, w, h))
-        if (c.plate == activePlate) return {c.plate, c.x, h - (c.y + c.h), c.w, c.h};
-    return {-1, 0, 0, 0, 0};
-}
-
 int rowMaxCols(int budgetPx, int cardW, int gap) {
     if (cardW + gap <= 0) return 1;
     return std::clamp((budgetPx + gap) / (cardW + gap), 1, 4);
-}
-
-int activeFrameThicknessPx(float dpiScale) {
-    return std::max(1, (int)std::lround(dpiScale));
 }
 
 // ---------------------------------------------------------------- self-test
@@ -142,15 +130,8 @@ bool runPlateLayoutSelfTest() {
     EXPECT(plateAtPoint(Q, 30, 5, 44, 24) == 1);  EXPECT(plateAtPoint(Q, 5, 20, 44, 24) == 2);
     EXPECT(plateAtPoint(V, 5, 20, 44, 24) == 1);  EXPECT(plateAtPoint(Q, -1, 0, 44, 24) == -1);
     EXPECT(plateAtPoint(Q, 44, 0, 44, 24) == -1);
-    EXPECT(!showActiveFrame(S));  EXPECT(showActiveFrame(D));  EXPECT(showActiveFrame(Q));
-    EXPECT(activeFrameRectGL(Q, 0, 800, 600) == (Cell{0, 0, 300, 400, 300}));
-    EXPECT(activeFrameRectGL(V, 0, 800, 600) == (Cell{0, 0, 300, 800, 300}));
-    EXPECT(activeFrameRectGL(D, 1, 800, 600) == (Cell{1, 400, 0, 400, 600}));
-    EXPECT(activeFrameRectGL(D, 3, 800, 600).plate == -1);
     EXPECT(rowMaxCols(1000, 480, 8) == 2);  EXPECT(rowMaxCols(4000, 480, 8) == 4);
     EXPECT(rowMaxCols(100, 480, 8) == 1);
-    EXPECT(activeFrameThicknessPx(1.0f) == 1);  EXPECT(activeFrameThicknessPx(1.5f) == 2);
-    EXPECT(activeFrameThicknessPx(2.0f) == 2);
     std::printf(g_fail ? "PLATELAYOUT-TEST FAIL\n" : "PLATELAYOUT-TEST PASS\n");
     std::fflush(stdout);  // caller leaves via _Exit, which skips stdio flush
     return g_fail == 0;
