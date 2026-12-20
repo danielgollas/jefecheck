@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <algorithm>
+#include <chrono>
 #include <climits>
 #include <atomic>
 #include <deque>
@@ -145,6 +146,9 @@ struct gfcMovieReader::Impl {
     std::string hardwareName;
     int readAheadFd = -1;            // the movie file, opened again only to ask the OS to read ahead
     int64_t readAheadFrom = 0, readAheadTo = 0;  // the byte range already asked for
+    int64_t readAheadAsks = 0;       // asks made since open (self-test hook)
+    int sequentialReads = 0;         // readFrame calls in a row that each asked for the next frame
+    double readRate = 0.0;           // bytes/s through readFrame while sequential (EMA), 0 = unknown
     static constexpr int64_t kDecodeOnward = 12;   // longest forward skip decoded through rather than sought
     gfcMovieInfo info;
     std::mutex m;
@@ -207,6 +211,9 @@ struct gfcMovieReader::Impl {
 #endif
         readAheadFd = -1;
         readAheadFrom = readAheadTo = 0;
+        readAheadAsks = 0;
+        sequentialReads = 0;
+        readRate = 0.0;
         if (sws) { sws_freeContext(sws); sws = nullptr; }
         av_packet_free(&pkt);
         avcodec_free_context(&dec);
@@ -216,18 +223,24 @@ struct gfcMovieReader::Impl {
 
     AVStream* stream() const { return fmt->streams[vstream]; }
 
-    // Asks the OS to read the next kReadAhead bytes after the demuxer's position in the background
+    // Asks the OS to read the next `window` bytes after the demuxer's position in the background
     // (F_RDADVISE / POSIX_FADV_WILLNEED), so the disk works while the decoder does instead of each
-    // frame's read waiting on it. Topped up once half the range is used; a seek starts a new range.
+    // frame's read waiting on it. Topped up once half the range is used. Only sequential reading asks
+    // (see readFrame): an ask can't be taken back, so on a slow disk a seek's frame would queue behind
+    // it. The window is half a second at the measured rate, so a fast SSD gets the full 128 MiB and a
+    // slow disk about a frame or two.
     static constexpr int64_t kReadAhead = 128 << 20;
-    void readAhead() {
+    static constexpr int64_t kReadAheadMin = 8 << 20;
+    void readAhead(int64_t window) {
 #if defined(__APPLE__) || defined(__linux__)
         if (readAheadFd < 0 || !fmt || !fmt->pb) return;
         const int64_t pos = avio_tell(fmt->pb);
         if (pos < 0) return;
         if (pos < readAheadFrom || pos > readAheadTo) readAheadFrom = readAheadTo = pos;
-        if (readAheadTo - pos > kReadAhead / 2) return;
-        const int64_t from = std::max(pos, readAheadTo), to = pos + kReadAhead;
+        if (readAheadTo - pos > window / 2) return;
+        const int64_t from = std::max(pos, readAheadTo), to = pos + window;
+        if (to <= from) return;
+        ++readAheadAsks;
 #if defined(__APPLE__)
         radvisory ra{};
         ra.ra_offset = off_t(from);
@@ -718,6 +731,10 @@ bool gfcMovieReader::readFrame(int64_t index, gfcMovieFrame& out, std::string* e
             d.lastIndex = -1;
         }
     }
+    const int64_t prevIndex = d.lastIndex;
+    const bool sequential = prevIndex >= 0 && index == prevIndex + 1;
+    const int64_t pos0 = d.fmt->pb ? avio_tell(d.fmt->pb) : -1;
+    const auto t0 = std::chrono::steady_clock::now();
     std::shared_ptr<AVFrame> kept;
     if (!(d.last && index == d.lastIndex)) {
         if (auto it = d.keep.find(index); it != d.keep.end()) {
@@ -748,7 +765,19 @@ bool gfcMovieReader::readFrame(int64_t index, gfcMovieFrame& out, std::string* e
         if (d.hardwareActive) d.info.hardwareDecoder = d.hardwareName;
     }
     d.pumpAudio(gfcAudioClip::frameStartSample(index + 1, d.info.rateNum, d.info.rateDen));
-    d.readAhead();
+    if (sequential) {
+        const int64_t pos1 = d.fmt->pb ? avio_tell(d.fmt->pb) : -1;
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (pos0 >= 0 && pos1 > pos0 && secs > 0.0) {
+            const double rate = double(pos1 - pos0) / secs;
+            d.readRate = d.readRate > 0.0 ? 0.7 * d.readRate + 0.3 * rate : rate;
+        }
+        ++d.sequentialReads;
+    } else if (index != prevIndex) {
+        d.sequentialReads = 0;
+        d.readAheadFrom = d.readAheadTo = 0;   // the next run asks afresh from its own position
+    }
+    if (d.sequentialReads >= 2) d.readAhead(readAheadWindow(d.readRate));
     if (kept) Impl::fillFrame(kept, index, out);
     else d.fillFrame(out);
     return true;
@@ -758,6 +787,16 @@ void gfcMovieReader::testFailAudioDecoderOpen(bool fail) { gTestFailAudioOpen = 
 
 void gfcMovieReader::setHardwareDecodingAllowed(bool allowed) { gHardwareAllowed = allowed; }
 bool gfcMovieReader::hardwareDecodingAllowed() { return gHardwareAllowed.load(); }
+
+int64_t gfcMovieReader::readAheadWindow(double bytesPerSecond) {
+    const int64_t half = bytesPerSecond > 0.0 ? int64_t(bytesPerSecond * 0.5) : 0;
+    return std::clamp(half, Impl::kReadAheadMin, Impl::kReadAhead);
+}
+
+int64_t gfcMovieReader::readAheadRequests() const {
+    std::lock_guard<std::mutex> lock(d_->m);
+    return d_->readAheadAsks;
+}
 
 int64_t gfcMovieReader::readAheadThrough() const {
     std::lock_guard<std::mutex> lock(d_->m);
@@ -814,7 +853,6 @@ bool gfcMovieReader::readAudioUntil(int64_t sampleEnd, std::string* err) {
         if (d.pkt->stream_index == d.astream) d.decodeAudioPacket(d.pkt);
         av_packet_unref(d.pkt);  // video and every other stream: dropped
     }
-    d.readAhead();
     return true;
 }
 
