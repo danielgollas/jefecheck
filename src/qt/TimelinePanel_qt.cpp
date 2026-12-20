@@ -30,6 +30,7 @@
 #include <QWheelEvent>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QSettings>
 #include <QSignalBlocker>
@@ -430,18 +431,20 @@ void TimelineTracks_Qt::refresh() {
 }
 
 namespace {
-// One lane label: elided to the room left in the lane, on a dark chip so it reads over
-// thumbnails and over the light loaded fill alike.
+// One lane label: elided to the room left in the lane, light text with a thin dark outline (no
+// box), so it reads over thumbnails, the grey bar and the loaded fill without hiding them.
 void drawLaneLabel(QPainter& p, const QFontMetrics& fm, int x, int baseline, int maxRight,
                    const QString& text) {
     const int room = maxRight - x - 2 * kLabelInset;
     if (room < fm.horizontalAdvance(QChar('M'))) return;
     const QString shown = fm.elidedText(text, Qt::ElideMiddle, room);
-    const QRect chip(x, baseline - fm.ascent() - 1, fm.horizontalAdvance(shown) + 2 * kLabelInset,
-                     fm.ascent() + fm.descent() + 2);
-    p.fillRect(chip, QColor(0, 0, 0, 160));
-    p.setPen(QColor(230, 230, 230));
-    p.drawText(x + kLabelInset, baseline, shown);
+    QPainterPath path;
+    path.addText(x + kLabelInset, baseline, p.font(), shown);
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.strokePath(path, QPen(QColor(0, 0, 0, 200), 2.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.fillPath(path, QColor(235, 235, 235));
+    p.restore();
 }
 
 // The file name, and the offset when there is one.
@@ -452,8 +455,8 @@ QString laneName(const jefe::qt::TrackTimelineState& s) {
 }
 }  // namespace
 
-// One chip with "A  name", or, when the track has sound, the letter's chip, the speaker
-// (painted elsewhere at speakerRect, which sits right after the letter) and the name's chip.
+// "A  name" as one label, or, when the track has sound, the letter, the speaker
+// (painted elsewhere at speakerRect, which sits right after the letter) and the name.
 void TimelineTracks_Qt::paintLaneLabel(QPainter& p, const QFontMetrics& fm, int track, int x,
                                        int baseline, int maxRight,
                                        const jefe::qt::TrackTimelineState& s) const {
