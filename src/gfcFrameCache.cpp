@@ -358,8 +358,14 @@ gfcFrameCache::Params gfcFrameCache::params() const {
     return p;
 }
 
-// The playhead outside the limits (past a shorter track's end): its frame and the next M-1 in the
-// play direction while still outside. Returns the step k from the playhead, or -1.
+// Frames the playhead's run reaches ahead: one second (at least M).
+int gfcFrameCache::playheadRunAhead(const Params& p) const {
+    return std::max(p.M, (int)std::lround(fps_ > 0.0f ? fps_ : 24.0f));
+}
+
+// The playhead outside the limits (parked outside In-Out, or past a shorter track's end): its frame,
+// one second on in the play direction and M frames back, while still outside. Returns the step from
+// the playhead (the frames back come after the frames ahead), or -1.
 int gfcFrameCache::playheadRunStep(int t, const Params& p) const {
     const Walk& w = walk_;
     const int ph = w.playhead;
@@ -367,7 +373,9 @@ int gfcFrameCache::playheadRunStep(int t, const Params& p) const {
     if (!outside(ph) || !outside(t)) return -1;
     if (p.N > 0 && (ph < w.start) != (t < w.start)) return -1;   // the limits lie between them
     const int k = (t - ph) * w.direction;
-    return k >= 0 && k < p.M ? k : -1;
+    const int ahead = playheadRunAhead(p);
+    if (k >= 0) return k < ahead ? k : -1;
+    return -k <= p.M ? ahead - 1 - k : -1;
 }
 
 int gfcFrameCache::timelineScore(int t, const Params& p) const {
@@ -560,10 +568,16 @@ gfcFrameCache::Scan gfcFrameCache::scan(int track, Job& out) {
     for (int src : pinned) {
         if (attempt(src, Mode::Pinned) == 1) return Scan::Job;
     }
-    // The playhead outside the limits: its frame and M-1 more on this track,
+    // The playhead outside the limits: its frame, a second on and M back on this track,
     // unconditional like the minimum ahead (the plate is showing it).
-    for (int k = 0; k < p.M; ++k) {
+    const int runAhead = playheadRunAhead(p);
+    for (int k = 0; k < runAhead; ++k) {
         const int t = w.playhead + k * w.direction;
+        if (playheadRunStep(t, p) < 0) break;
+        if (attempt(t - 1 - tr.offset, Mode::Normal) == 1) return Scan::Job;
+    }
+    for (int k = 1; k <= p.M; ++k) {
+        const int t = w.playhead - k * w.direction;
         if (playheadRunStep(t, p) < 0) break;
         if (attempt(t - 1 - tr.offset, Mode::Normal) == 1) return Scan::Job;
     }

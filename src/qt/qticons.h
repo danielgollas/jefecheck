@@ -45,6 +45,10 @@ QIcon stepForward();         // ▶|
 QIcon fastForward();         // ▶▶ to end
 QIcon filmstrip();           // 🎞
 QIcon refresh();             // circular arrow
+QIcon zoomFit();             // |<->| fit the whole timeline
+QIcon zoomInOut();           // [ = ] fit In to Out
+QIcon playhead();            // the timeline playhead
+QIcon follow();              // playhead with an arrow: follow it while playing
 QIcon folder();              // open folder (browse / load)
 QIcon save();                // floppy disk
 QIcon check();               // ✓ (apply)

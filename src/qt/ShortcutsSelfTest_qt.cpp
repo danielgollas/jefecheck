@@ -1343,7 +1343,7 @@ void testReserved(Registry& reg)
                 return -1;
             }();
             if (i < 0) bad << QStringLiteral("%1 not registered").arg(id);
-            else if (reg.commands()[i].run) bad << QStringLiteral("%1 has a run").arg(id);
+            else if (reg.commands()[i].run) bad << QStringLiteral("%1 bound in the registry (MainWindow binds it)").arg(id);
         }
     }
     reg.setPreset(QStringLiteral("editing"));
@@ -1541,12 +1541,9 @@ void testHelpText(Registry& reg)
     registerAllCommands(reg);
     const QStringList headings = {"VIEWPORT LAYOUTS", "WINDOW / GUI", "WINDOW MENU", "PLAYBACK",
                                   "TRANSFORMS", "COLOR CORRECTION", "REMOTE SESSIONS"};
-    // Commands the overlay deliberately leaves out: file actions the menu shows, and the
-    // timeline project's reserved keys (no run yet).
+    // Commands the overlay deliberately leaves out: file actions the menu shows.
     const QStringList notInOverlay = {"file.quick-load", "file.load-manager", "file.save-session",
-                                      "file.open-session", "file.quit", "panels.minimize",
-                                      "timeline.zoom-in", "timeline.zoom-out", "timeline.zoom-fit",
-                                      "timeline.zoom-inout"};
+                                      "file.open-session", "file.quit", "panels.minimize"};
     const QStringList placed = helpPlacedIds();
     QStringList unplaced, unknown;
     for (const Command& c : reg.commands()) {

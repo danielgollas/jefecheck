@@ -167,6 +167,46 @@ void pFilmstrip(QPainter& p, qreal s, const QColor& c) {
     }
 }
 
+void pZoomFit(QPainter& p, qreal s, const QColor& c) {   // |<->|
+    p.setPen(stroke(c, 1.5));
+    p.drawLine(QPointF(s*0.18, s*0.28), QPointF(s*0.18, s*0.72));
+    p.drawLine(QPointF(s*0.82, s*0.28), QPointF(s*0.82, s*0.72));
+    p.drawLine(QPointF(s*0.28, s*0.5), QPointF(s*0.72, s*0.5));
+    p.setPen(Qt::NoPen);
+    p.setBrush(c);
+    p.drawPolygon(QPolygonF({QPointF(s*0.26, s*0.5), QPointF(s*0.40, s*0.38), QPointF(s*0.40, s*0.62)}));
+    p.drawPolygon(QPolygonF({QPointF(s*0.74, s*0.5), QPointF(s*0.60, s*0.38), QPointF(s*0.60, s*0.62)}));
+}
+
+void pZoomInOut(QPainter& p, qreal s, const QColor& c) {   // [ == ]
+    p.setPen(stroke(c, 1.5));
+    p.setBrush(Qt::NoBrush);
+    p.drawPolyline(QPolygonF({QPointF(s*0.30, s*0.26), QPointF(s*0.18, s*0.26), QPointF(s*0.18, s*0.74), QPointF(s*0.30, s*0.74)}));
+    p.drawPolyline(QPolygonF({QPointF(s*0.70, s*0.26), QPointF(s*0.82, s*0.26), QPointF(s*0.82, s*0.74), QPointF(s*0.70, s*0.74)}));
+    p.setPen(Qt::NoPen);
+    p.setBrush(c);
+    p.drawRect(QRectF(s*0.32, s*0.44, s*0.36, s*0.12));
+}
+
+void pPlayhead(QPainter& p, qreal s, const QColor& c) {   // the timeline playhead
+    p.setPen(Qt::NoPen);
+    p.setBrush(c);
+    p.drawPolygon(QPolygonF({QPointF(s*0.30, s*0.18), QPointF(s*0.70, s*0.18), QPointF(s*0.5, s*0.40)}));
+    p.setPen(stroke(c, 1.6));
+    p.drawLine(QPointF(s*0.5, s*0.36), QPointF(s*0.5, s*0.84));
+}
+
+void pFollow(QPainter& p, qreal s, const QColor& c) {   // playhead with an arrow to the right
+    p.setPen(Qt::NoPen);
+    p.setBrush(c);
+    p.drawPolygon(QPolygonF({QPointF(s*0.16, s*0.18), QPointF(s*0.48, s*0.18), QPointF(s*0.32, s*0.36)}));
+    p.setPen(stroke(c, 1.6));
+    p.drawLine(QPointF(s*0.32, s*0.32), QPointF(s*0.32, s*0.84));
+    p.drawLine(QPointF(s*0.44, s*0.6), QPointF(s*0.76, s*0.6));
+    p.setPen(Qt::NoPen);
+    p.drawPolygon(QPolygonF({QPointF(s*0.86, s*0.6), QPointF(s*0.70, s*0.48), QPointF(s*0.70, s*0.72)}));
+}
+
 void pRefresh(QPainter& p, qreal s, const QColor& c) {
     p.setPen(stroke(c, 1.5));
     p.setBrush(Qt::NoBrush);
@@ -443,6 +483,10 @@ QIcon stepForward()  { return make(pStepForward); }
 QIcon fastForward()  { return make(pFastForward); }
 QIcon filmstrip()    { return make(pFilmstrip); }
 QIcon refresh()      { return make(pRefresh); }
+QIcon zoomFit()      { return make(pZoomFit); }
+QIcon zoomInOut()    { return make(pZoomInOut); }
+QIcon playhead()     { return make(pPlayhead); }
+QIcon follow()       { return make(pFollow); }
 QIcon folder()       { return make(pFolder); }
 QIcon save()         { return make(pSave); }
 QIcon check()        { return make(pCheck); }

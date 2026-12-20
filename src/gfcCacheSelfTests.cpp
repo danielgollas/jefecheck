@@ -1263,6 +1263,31 @@ int cacheRetargetSelfTest(const std::string& dir) {
         check(boundOk, "play-through: every sample within budget + 2 frames");
     }
 
+    {   // Parked outside In–Out (the timeline seeks there): a second ahead of the playhead and a quarter
+        // second back load even with In–Out filling the budget, pushing out the In–Out frames farthest
+        // from where Play would land (In from before it, Out from past it), which stay loaded.
+        frameCache.setTestBudget(int64_t(60 * kFrame8));
+        playbackManager.setPlaybackMode(LOOPMODEONCE_ID);
+        playbackManager.setOutPoint(100);
+        playbackManager.setInPoint(50);
+        playbackManager.setCurrentFrame(50);
+        check(pumpUntil([&] { return timelineRangeResident(a, 50, 100); }, 5000), "In..Out 50..100 resident");
+        playbackManager.setCurrentFrame(180);
+        check(pumpUntil([&] { return timelineRangeResident(a, 174, 203); }, 3000),
+              "parked past Out: 180..203 ahead and 174..179 back load");
+        check(timelineRangeResident(a, 85, 100), "parked past Out: the frames up to Out (where Play lands) stay loaded");
+        playbackManager.setCurrentFrame(10);
+        check(pumpUntil([&] { return timelineRangeResident(a, 4, 33); }, 3000),
+              "parked before In: 10..33 ahead and 4..9 back load");
+        check(pumpUntil([&] { return timelineRangeResident(a, 50, 65); }, 3000),
+              "parked before In: the frames from In (where Play lands) load too");
+        playbackManager.startPlayFwd();
+        check(playbackManager.getCurrentFrame() == 50, "play from before In starts at In");
+        check(pumpUntil([&] { return timelineRangeResident(a, 50, 60); }, 3000), "play from outside: In..In+10 load");
+        playbackManager.pause();
+        frameCache.setTestBudget(budget);
+    }
+
     std::printf("CACHE-RETARGET: pass=%d fail=%d\n", pass, fail);
     return fail;
 }

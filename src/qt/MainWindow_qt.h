@@ -159,6 +159,9 @@ public:
     /** Headless proof of the export dialog (--package-dialog-test <image>). */
     int runHeadlessPackageDialogTest(const QString& imagePath);
 
+    /** Timeline zoom, scroll, In/Out handles and Follow on a generated clip (--timeline-zoom-test). */
+    int runHeadlessTimelineZoomTest();
+
     /** Headless density check of every dock and dialog (--ui-density-test [outDir]). */
     int runHeadlessUiDensityTest(const QString& outDir);
 
