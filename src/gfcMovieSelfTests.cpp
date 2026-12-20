@@ -106,6 +106,26 @@ int movieReaderSelfTest(const std::string& dir) {
     bool seqOk=true; for (int k=0;k<=40;++k) seqOk = seqOk && r.readFrame(k, a, &err); check(seqOk, "sequential read 0..40"); seq40=bytesOf(a);
 #if !defined(_WIN32)
     check(r.readAheadThrough() > 0, "reads ask the OS to read the file ahead");
+    {   // Read-ahead follows sequential reading only: on a slow disk a seek's frame must not queue
+        // behind bytes read for the old position.
+        gfcMovieReader s; gfcMovieFrame sf;
+        bool ok = s.open(dir+"/h264_25.mp4", &err) && s.readFrame(0, sf, &err) && s.readFrame(1, sf, &err) && s.readFrame(2, sf, &err);
+        const int64_t afterRun = s.readAheadRequests();
+        check(ok && afterRun > 0, "read-ahead: sequential reads ask the OS to read ahead");
+        ok = s.readFrame(40, sf, &err);
+        check(ok && s.readAheadRequests() == afterRun, "read-ahead: a seek asks for none");
+        ok = s.readFrame(41, sf, &err) && s.readFrame(42, sf, &err);
+        check(ok && s.readAheadRequests() > afterRun, "read-ahead: resumes once reads are sequential again");
+    }
+    {   // The sound-only reader skips the picture; asking the OS for the bytes around it would undo that.
+        gfcMovieReader au; au.setAudioOnly(true);
+        const bool ok = au.open(dir+"/flashbeep_23976.mov", &err) && au.readAudioUntil(48000 * 2, &err);
+        check(ok && au.readAheadRequests() == 0, "read-ahead: the sound-only reader asks for none");
+    }
+    // Half a second of the measured read rate, 8..128 MiB.
+    check(gfcMovieReader::readAheadWindow(0.0) == (int64_t(8) << 20), "read-ahead window: unknown rate gets the minimum");
+    check(gfcMovieReader::readAheadWindow(35e6) == int64_t(17500000), "read-ahead window: 35 MB/s disk gets half a second");
+    check(gfcMovieReader::readAheadWindow(2e9) == (int64_t(128) << 20), "read-ahead window: a fast SSD gets the 128 MiB cap");
 #endif
     check(r.readFrame(5, b, &err) && r.readFrame(40, b, &err), "jump 5 then 40"); jump40=bytesOf(b);
     check(!seq40.empty() && seq40==jump40, "random access is bit-exact");

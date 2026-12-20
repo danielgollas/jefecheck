@@ -103,6 +103,9 @@ public:
     // Self-test hook: the file offset the OS has been asked to read ahead to
     // (0 before the first read, and always 0 on Windows).
     int64_t readAheadThrough() const;
+    int64_t readAheadRequests() const;   // read-ahead asks made since open (self-test hook)
+    // Bytes read ahead for a measured read rate (bytes/s): half a second, 8..128 MiB.
+    static int64_t readAheadWindow(double bytesPerSecond);
 
     // YUV->BGRA with the file's matrix/range (untagged = Rec.709 video range).
     // bitsPerComponent 8 -> BGRA, 16 -> BGRA64LE; out is outW*outH pixels.
