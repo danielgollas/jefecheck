@@ -2732,25 +2732,6 @@ int MainWindow_Qt::runHeadlessPlateFrameTest() {
         QImage img = viewport_->grabFramebuffer();
         return img.isNull() ? img : img.convertToFormat(QImage::Format_RGBA8888);
     };
-    // Fraction of accent pixels along a horizontal run [x0,x1) at row y, or a vertical run [y0,y1) at column x.
-    auto rowFrac = [&](const QImage& img, int y, int x0, int x1) {
-        int n = 0, hit = 0;
-        if (y < 0 || y >= img.height()) return -1.0;
-        const uchar* r = img.constScanLine(y);
-        for (int x = std::max(0, x0); x < std::min(img.width(), x1); ++x, ++n) hit += isAccent(r + x * 4);
-        return n ? double(hit) / n : -1.0;
-    };
-    auto colFrac = [&](const QImage& img, int x, int y0, int y1) {
-        int n = 0, hit = 0;
-        if (x < 0 || x >= img.width()) return -1.0;
-        for (int y = std::max(0, y0); y < std::min(img.height(), y1); ++y, ++n) hit += isAccent(img.constScanLine(y) + x * 4);
-        return n ? double(hit) / n : -1.0;
-    };
-    auto cellOf = [](const std::vector<pl::Cell>& cells, int plate) {
-        for (const pl::Cell& c : cells) if (c.plate == plate) return c;
-        return pl::Cell{-1, 0, 0, 0, 0};
-    };
-    const int t = pl::activeFrameThicknessPx(float(viewport_->devicePixelRatioF()));
     bool allPass = true;
     auto report = [&](const char* name, bool pass, const QString& detail) {
         printf("PLATE-FRAME-TEST %s: %s (%s)\n", name, pass ? "PASS" : "FAIL", detail.toLocal8Bit().constData());
@@ -2758,35 +2739,21 @@ int MainWindow_Qt::runHeadlessPlateFrameTest() {
         allPass = allPass && pass;
     };
 
-    {   // 2x2, active plate 1: top row of plate 1's cell is accent, plate 0's is not.
-        const QImage img = grabAt(FRAMINGQUAD_ID, 1);
-        const auto cells = pl::cellsFor(FRAMINGQUAD_ID, img.width(), img.height());
-        const pl::Cell a = cellOf(cells, 1), o = cellOf(cells, 0);
-        const double fa = rowFrac(img, a.y, a.x + t, a.x + a.w - t);
-        const double fo = rowFrac(img, o.y, o.x + t, o.x + o.w - t);
-        report("FRAME 2x2", !img.isNull() && a.plate == 1 && o.plate == 0 && fa >= 0.9 && fo >= 0.0 && fo <= 0.01,
-               QString("fraction=%1 other=%2 t=%3 %4x%5").arg(fa).arg(fo).arg(t).arg(img.width()).arg(img.height()));
-    }
-    {   // 2x1, active plate 0: left column of the left cell is accent, right column of the right cell is not.
-        const QImage img = grabAt(FRAMINGDOUBLE_ID, 0);
-        const auto cells = pl::cellsFor(FRAMINGDOUBLE_ID, img.width(), img.height());
-        const pl::Cell a = cellOf(cells, 0), o = cellOf(cells, 1);
-        const double fa = colFrac(img, 0, a.y + t, a.y + a.h - t);
-        const double fo = colFrac(img, o.x + o.w - 1, o.y + t, o.y + o.h - t);
-        report("FRAME 2x1", !img.isNull() && a.plate == 0 && o.plate == 1 && fa >= 0.9 && fo >= 0.0 && fo <= 0.01,
-               QString("fraction=%1 other=%2").arg(fa).arg(fo));
-    }
-    {   // 1x1: no accent on the outer 3-pixel border.
-        const QImage img = grabAt(FRAMINGSINGLE_ID, 0);
+    // No active-plate frame: a frame left an orange line between side-by-side plates.
+    auto accentPixels = [&](const QImage& img) {
         int hits = 0;
         for (int y = 0; y < img.height(); ++y) {
             const uchar* r = img.constScanLine(y);
-            for (int x = 0; x < img.width(); ++x) {
-                const bool border = x < 3 || y < 3 || x >= img.width() - 3 || y >= img.height() - 3;
-                if (border && isAccent(r + x * 4)) ++hits;
-            }
+            for (int x = 0; x < img.width(); ++x) hits += isAccent(r + x * 4);
         }
-        report("FRAME 1x1", !img.isNull() && hits == 0, QString("accentBorderPixels=%1").arg(hits));
+        return hits;
+    };
+    const struct { const char* name; int framing, active; } layouts[] = {
+        {"FRAME 2x2", FRAMINGQUAD_ID, 1}, {"FRAME 2x1", FRAMINGDOUBLE_ID, 0}, {"FRAME 1x1", FRAMINGSINGLE_ID, 0}};
+    for (const auto& l : layouts) {
+        const QImage img = grabAt(l.framing, l.active);
+        const int hits = img.isNull() ? -1 : accentPixels(img);
+        report(l.name, hits == 0, QString("accentPixels=%1 %2x%3").arg(hits).arg(img.width()).arg(img.height()));
     }
     {   // render: the frame is screen-only; a rendered frame of the active plate carries none.
         grabAt(FRAMINGQUAD_ID, 1);
@@ -2873,7 +2840,7 @@ int MainWindow_Qt::runHeadlessPlateManagerTest(const QString& shotsDir) {
     };
 
     {   // Two rows of controls, a row gap and the card margins, plus a 1 px frame each side;
-        // every card, so the active (bordered) and inactive cards are both measured.
+        // every card.
         plateManagerWidget_->refreshAllCards();
         settle();
         const int budget = 2 * ui::kControlH + ui::kGapTight + 2 * ui::kGap + 2;
@@ -2954,30 +2921,6 @@ int MainWindow_Qt::runHeadlessPlateManagerTest(const QString& shotsDir) {
             if (!card->findChild<QWidget*>(QString("plate.0.%1").arg(leaf))) missing << leaf;
         report("CARD locators", missing.isEmpty(), missing.isEmpty() ? QString("all %1 found").arg(int(std::size(leaves)))
                                                                      : "missing " + missing.join(" "));
-    }
-    {   // The active cue is a dynamic property, never a stylesheet on the card.
-        // A repeat call must not re-polish: refreshAllCards runs it on every viewport event.
-        // Under the style sheet style a re-polish sends neither StyleChange nor Polish, so the
-        // property write that precedes it (DynamicPropertyChange) is counted too.
-        struct StyleEventCounter : QObject {
-            int n = 0;
-            bool eventFilter(QObject*, QEvent* e) override {
-                if (e->type() == QEvent::StyleChange || e->type() == QEvent::Polish ||
-                    e->type() == QEvent::DynamicPropertyChange) ++n;
-                return false;
-            }
-        } counter;
-        card->setActiveHighlight(true);
-        card->installEventFilter(&counter);
-        card->setActiveHighlight(true);
-        QCoreApplication::processEvents();
-        card->removeEventFilter(&counter);
-        const bool active = card->property("active").toBool();
-        const bool noSheet = card->styleSheet().isEmpty();
-        report("CARD highlight", active && noSheet && counter.n == 0,
-               QString("active=%1 styleSheet=%2 chars, style events on repeat=%3")
-                   .arg(active).arg(card->styleSheet().size()).arg(counter.n));
-        plateManagerWidget_->refreshAllCards();
     }
     printf("PLATEMANAGER-TEST card size %dx%d\n", card->sizeHint().width(), card->sizeHint().height());
     {   // Narrow-tall form (side dock): every control 24 px tall and no density violations.

@@ -313,7 +313,7 @@ The **Viewport Controls** allow you to specify and control what viewports will b
 - **1x2** — Two viewports one on top of the other, each using half the vertical space and full horizontal space. Shortcut: `Ctrl+3`.
 - **2x2** — Four viewports, two side by side and another two under them. Shortcut: `Ctrl+4`.
 
-The viewport controls live in the **Plate Manager** dock (`F2`), one card per viewport ("plate"). Click a card, or click a viewport in the viewport area, to make it the active viewport; the active card has an orange border.
+The viewport controls live in the **Plate Manager** dock (`F2`), one card per viewport ("plate"). Click a card, or click a viewport in the viewport area, to make it the active viewport; the small plate map in the Plate Manager's title bar shows which one is active.
 
 **Which cards show.** Choose the mode from **View > Plate Manager Shows**, or right-click an empty part of the Plate Manager (or a card's background). JefeCheck remembers your choice:
 
@@ -380,7 +380,7 @@ If you use a color correction often, save it as a **Color Correction Favorite** 
 
 The central area of the Main Window is the **Viewports Area**. This is where the image sequences and other bits of information are drawn. The viewport area will be divided into up to four sections, depending on the layout chosen.
 
-The sections are not divided by a visible divider, but each viewport has a text overlay that shows valuable information on what is being shown at the moment. When more than one viewport is on screen, a thin orange frame marks the active one. The frame is never drawn in 1x1 and never appears in renders, stamped notes or review thumbnails.
+The sections are not divided by a visible divider, but each viewport has a text overlay that shows valuable information on what is being shown at the moment. No frame is drawn around the active viewport, so side-by-side viewports meet without a line between them; the Plate Manager's title-bar plate map shows which one is active.
 
 #### Viewport Behavior
 
